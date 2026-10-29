@@ -624,17 +624,18 @@ export function initApp(Alpine: AlpineType) {
       const tmp = list[idx]
       list[idx] = list[target]
       list[target] = tmp
-      const merged = list.map((p: any) => this.drafts[p.id] ?? p)
-      this.post('saveProviders', { providers: JSON.parse(JSON.stringify(merged)) })
+      // 只持久化已保存的状态: 其他 provider 的草稿未经 validate (如清空的 contextTokenLimit 会被 delete),
+      // 不能借调序/删除顺带落盘; 草稿保留在 this.drafts 中, 仍作为未保存编辑显示
+      this.post('saveProviders', { providers: JSON.parse(JSON.stringify(list)) })
     },
 
     deleteProvider(pid: string) {
+      // 同 moveProvider: 只持久化已保存的状态, 不带出其他 provider 未经校验的草稿
       const remaining = (this.state?.providers || []).filter((p: any) => p.id !== pid)
-      const merged = remaining.map((p: any) => this.drafts[p.id] ?? p)
       delete this.drafts[pid]
       delete this.expanded[pid]
       delete this.modelExpanded[pid]
-      this.post('saveProviders', { providers: JSON.parse(JSON.stringify(merged)) })
+      this.post('saveProviders', { providers: JSON.parse(JSON.stringify(remaining)) })
     },
 
     saveProvider(pid: string) {
