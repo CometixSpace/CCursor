@@ -28,12 +28,12 @@ export function addUsage(totals: UsageTotals, usage: LLMUsage): UsageTotals {
 /**
  * 近似当前会话上下文占用。
  *
- * inputTokens 代表本轮完整 prompt 规模(含全部历史消息), 是最准确的上下文大小信号。
+ * promptTokens (缺省为 inputTokens) 代表本轮完整 prompt 规模(含全部历史消息与缓存部分), 是最准确的上下文大小信号。
  * outputTokens 代表本轮新增 assistant 内容, 下一轮会被加入 prompt。
- * 两者相加 ≈ 下一轮的预期 inputTokens, 作为"下一轮上下文压力"的近似。
+ * 两者相加 ≈ 下一轮的预期 prompt 规模, 作为"下一轮上下文压力"的近似。
  */
 export function estimateContextTokens(usage: LLMUsage): number {
-    return Math.max(0, usage.inputTokens + usage.outputTokens);
+    return Math.max(0, (usage.promptTokens ?? usage.inputTokens) + usage.outputTokens);
 }
 
 export function clampTokenDetails(usedTokens: number, maxTokens: number): { usedTokens: number; maxTokens: number } {
