@@ -2,16 +2,20 @@
  * Install 时释放默认资源到 ~/.ccursor/
  *
  * 释放内容:
- *   - routes.json         ← DEFAULT_ROUTES (强制覆盖:白名单由开发者编排,非用户数据)
+ *   - routes.json         ← redirect 强制刷新为最新白名单; 已有文件时保留用户偏好 (byokMode / server / collector)
  *   - providers.json      ← DEFAULT_PROVIDERS (keep-if-exists:用户 API Key 不能丢)
  *   - models-catalog.json ← 从 installer 自带的 assets 复制 (models.dev 快照,强制覆盖)
  *
- * routes.json 强制覆盖的理由:
+ * routes.json 的 redirect 强制刷新的理由:
  *   redirect 数组由我们主动编排,用户不应手改;每次 install 都会拿到最新白名单,
- *   保证新版扩展增删的方法/REST 路径能立即生效。用户的 byokMode / host / port 偏好
- *   由运行时切换 (toggleByokMode / 设置面板) 维护,install 是显式动作,重置回默认可接受。
+ *   保证新版扩展增删的方法/REST 路径能立即生效。
  *
- * byokMode 自动检测:
+ * 用户偏好保留 (update 即 uninstall + install, 每次升级都会走到这里):
+ *   byokMode / server / collector 由运行时切换 (setByokMode / 设置面板) 维护。曾经整体重置回默认,
+ *   结果每次升级都把用户关掉的 BYOK 重新打开、把改过的端口改回默认值 (因端口冲突改过端口的用户升级后直接不可用)。
+ *   现在已有文件时保留这三项, 只按保留的 byokMode 重新生成 redirect; 不再读 Cursor 的认证库。
+ *
+ * byokMode 自动检测 (仅全新安装, 即 routes.json 不存在或无法解析时):
  *   读取 Cursor 的 state.vscdb, 如果 cursorAuth/accessToken 不存在或 onboarding
  *   未完成 → byokMode: 0 (OFF), 允许用户先完成登录/引导再手动开启 BYOK。
  *   已登录且引导完成 → byokMode: 1 (ON), 直接进入 BYOK 模式。
@@ -55,13 +59,14 @@ function detectByokMode(log) {
   }
   try {
     const query = "SELECT value FROM ItemTable WHERE key='cursorAuth/accessToken' LIMIT 1";
-    const token = execFileSync('sqlite3', [vscdb, query], { encoding: 'utf-8', timeout: 5000 }).trim();
+    // -readonly: 以只读方式打开 Cursor 正在使用的数据库, 不建 -wal/-shm、不争写锁
+    const token = execFileSync('sqlite3', ['-readonly', vscdb, query], { encoding: 'utf-8', timeout: 5000 }).trim();
     if (!token || token.length < 10) {
       log?.('  [detect] no accessToken → byokMode: 0 (not logged in)');
       return 0;
     }
     const query2 = "SELECT value FROM ItemTable WHERE key='workbench.contrib.onboarding.browser.gettingStarted.contribution.ts.firsttime' LIMIT 1";
-    const firsttime = execFileSync('sqlite3', [vscdb, query2], { encoding: 'utf-8', timeout: 5000 }).trim();
+    const firsttime = execFileSync('sqlite3', ['-readonly', vscdb, query2], { encoding: 'utf-8', timeout: 5000 }).trim();
     if (firsttime === '' || firsttime === 'true') {
       log?.('  [detect] onboarding not completed → byokMode: 0');
       return 0;
@@ -72,6 +77,41 @@ function detectByokMode(log) {
     log?.(`  [detect] sqlite3 failed: ${e.message} → byokMode: 1 (fallback)`);
     return 1;
   }
+}
+
+/** 与 Cursor++ routesStore.normalizeByokMode 一致: 0 / false / 'off' → 0, 其余 → 1 */
+function normalizeByokMode(value) {
+  return value === 0 || value === false || value === 'off' ? 0 : 1;
+}
+
+/**
+ * 读取已有 routes.json 的用户偏好; 文件不存在或无法解析返回 null (按全新安装处理)。
+ * 字段兜底与 Cursor++ routesStore.withFallback 一致。
+ */
+function readRoutesPreferences(log) {
+  const dest = join(CCURSOR_DIR, ROUTES_FILE_NAME);
+  if (!existsSync(dest)) return null;
+  let loaded;
+  try {
+    loaded = JSON.parse(readFileSync(dest, 'utf-8'));
+  }
+  catch (e) {
+    log?.(`  [routes] existing routes.json unreadable (${e.message}) → treated as fresh install`);
+    return null;
+  }
+  if (!loaded || typeof loaded !== 'object') return null;
+  return {
+    $schemaVersion: loaded.$schemaVersion ?? DEFAULT_ROUTES.$schemaVersion,
+    byokMode: normalizeByokMode(loaded.byokMode),
+    server: {
+      host: loaded.server?.host ?? DEFAULT_ROUTES.server.host,
+      port: loaded.server?.port ?? DEFAULT_ROUTES.server.port,
+    },
+    collector: {
+      host: loaded.collector?.host ?? DEFAULT_ROUTES.collector.host,
+      port: loaded.collector?.port ?? DEFAULT_ROUTES.collector.port,
+    },
+  };
 }
 
 function release(filename, content, log, { force = false } = {}) {
@@ -122,11 +162,16 @@ export function releaseDefaults(log) {
   log?.('[defaults] Releasing to ~/.ccursor/...');
   mkdirSync(CCURSOR_DIR, { recursive: true });
 
-  const mode = detectByokMode(log);
+  const kept = readRoutesPreferences(log);
+  const base = kept ?? { ...DEFAULT_ROUTES, byokMode: detectByokMode(log) };
+  if (kept)
+    log?.(`  [routes] keeping byokMode=${kept.byokMode}, server ${kept.server.host}:${kept.server.port}; redirect refreshed`);
   const routes = {
-    ...DEFAULT_ROUTES,
-    byokMode: mode,
-    redirect: mode ? [...DEFAULT_REDIRECT] : [...BASE_REDIRECT],
+    $schemaVersion: base.$schemaVersion,
+    byokMode: base.byokMode,
+    server: base.server,
+    collector: base.collector,
+    redirect: base.byokMode ? [...DEFAULT_REDIRECT] : [...BASE_REDIRECT],
   };
   release(ROUTES_FILE_NAME, routes, log, { force: true });
   release(PROVIDERS_FILE_NAME, DEFAULT_PROVIDERS, log);
