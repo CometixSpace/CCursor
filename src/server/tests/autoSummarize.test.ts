@@ -87,6 +87,14 @@ it('shouldTriggerCompaction default uses absolute buffer threshold', () => {
   expect(shouldTriggerCompaction(71808, 100000)).toBe(true)
 })
 
+it('shouldTriggerCompaction never fires when the context limit is unknown (0 / negative)', () => {
+  // providers.json 缺 contextTokenLimit 时 mapper 兜底为 0, 阈值为负 —— 不能每轮都压缩
+  expect(shouldTriggerCompaction(0, 0)).toBe(false)
+  expect(shouldTriggerCompaction(500_000, 0)).toBe(false)
+  expect(shouldTriggerCompaction(500_000, -1)).toBe(false)
+  expect(shouldTriggerCompaction(500_000, 0, 85)).toBe(false)
+})
+
 it('getAutoCompactThreshold caps output reserve at 20K', () => {
   // maxOutputTokens 超过 20K 时按 20K 计 — 200K 模型 threshold=160K (~80%, 基准)
   expect(getAutoCompactThreshold(200000, 64000)).toBe(160000)

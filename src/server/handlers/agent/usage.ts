@@ -77,6 +77,10 @@ export function getAutoCompactThreshold(maxTokens: number, maxOutputTokens = 819
 }
 
 export function shouldTriggerCompaction(usedTokens: number, maxTokens: number, thresholdPercent?: number): boolean {
+    // 上下文上限未知 (providers.json 缺 contextTokenLimit → mapper 兜底 0) 时阈值为负, 会每轮都触发压缩;
+    // 配置页保存时强制必填, 这里防御手工编辑的配置
+    if (!(maxTokens > 0))
+        return false;
     if (thresholdPercent !== undefined) {
         return computeContextUsagePercent(usedTokens, maxTokens) >= thresholdPercent;
     }
