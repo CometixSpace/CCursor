@@ -1,8 +1,10 @@
 import type { HistoryEntry } from '../handlers/agent/historyManager'
 import type { LLMContentBlock, LLMMessage } from '../handlers/llm/types'
+import { fromBinary } from '@bufbuild/protobuf'
 import { expect, it } from 'vitest'
-import { planCompaction } from '../handlers/agent/compactionStrategy'
-import { repairHistoryEntries } from '../handlers/agent/historyManager'
+import { ConversationSummaryArchiveSchema } from '../gen/agent_v1_pb'
+import { createCompactionArtifacts, planCompaction } from '../handlers/agent/compactionStrategy'
+import { isSummaryBlobMessage, repairHistoryEntries } from '../handlers/agent/historyManager'
 import { repairConversationHistory } from '../handlers/llm/transformMessages'
 
 function makeEntry(index: number, message: LLMMessage): HistoryEntry {
@@ -80,4 +82,39 @@ it('runtime helper repairHistoryEntries materializes canonicalized entries befor
   expect(hasToolUse(plan.keepTail[1]!.message)).toBe(true)
   expect(plan.keepTail[2]?.message.role).toBe('tool')
   expect(plan.keepTail[2]?.message.toolCallId).toBe('call_A')
+})
+
+it('repairHistoryEntries keeps untouched entries (incl. the summary marker) instead of re-encoding them', () => {
+  const summaryMessage: LLMMessage = { role: 'assistant', content: 'Previous conversation summary:\n- earlier work' }
+  const summaryEntry: HistoryEntry = {
+    blobId: 'blob-summary',
+    raw: { role: 'assistant', content: summaryMessage.content as unknown, providerOptions: { cursor: { isSummary: true } } },
+    message: summaryMessage,
+  }
+  const entries = [
+    makeEntry(0, { role: 'system', content: 'sys prompt' }),
+    summaryEntry,
+    ...buildLegacyCompactionEntries().slice(2).map((entry, i) => makeEntry(10 + i, entry.message)),
+  ]
+
+  const repaired = repairHistoryEntries(entries)
+
+  // 未改动的摘要条目原样沿用: blobId 不变, isSummary 标记仍在
+  const keptSummary = repaired.find(entry => entry.message === summaryMessage)
+  expect(keptSummary?.blobId).toBe('blob-summary')
+  expect(isSummaryBlobMessage(keptSummary!.raw)).toBe(true)
+  // 被修复改动的旧格式 tool_result 重新编码 (不再是 makeEntry 的 blob-N)
+  const toolResult = repaired.find(entry => entry.message.role === 'tool')
+  expect(toolResult?.blobId.startsWith('blob-')).toBe(false)
+
+  // 摘要不会被当作普通历史再次归档
+  const plan = planCompaction(repaired)
+  expect(plan.summarizeEntries.some(entry => entry.blobId === 'blob-summary')).toBe(true)
+  const artifacts = createCompactionArtifacts({ plan, summaryText: '- new summary', previousSummaryArchiveIds: [] })
+  const archived = artifacts.archiveBlobs.flatMap((blob) => {
+    const raw = blob.blobDataRaw ?? new Uint8Array(Buffer.from(blob.blobData, 'hex'))
+    return fromBinary(ConversationSummaryArchiveSchema, raw).summarizedMessages.map(id => new TextDecoder().decode(id))
+  })
+  expect(archived.length).toBeGreaterThan(0)
+  expect(archived).not.toContain('blob-summary')
 })
