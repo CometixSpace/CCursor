@@ -127,6 +127,45 @@ export async function* waitForPromiseWithHeartbeat<T>(
     return result!;
 }
 
+/** withIdleTicks 在两个事件间空闲超过间隔时产出的标记 */
+export const STREAM_IDLE_TICK: unique symbol = Symbol('stream-idle-tick');
+
+/**
+ * 逐个产出异步迭代器的事件; 两个事件之间空闲每满 intervalMs 产出一次 STREAM_IDLE_TICK,
+ * 由调用方转成 heartbeat。与 translateStream 同一做法: 保留未完成的 next() 继续竞速, 不丢事件。
+ *
+ * 供不经 translateStream 的 LLM 流使用 (摘要生成) —— 首 token 前 / 推理期 SSE 静默会被客户端
+ * stall detector 判定卡死 (nal_stall_detector_timeout_config, 兜底 failTimeoutMs 30s)。
+ */
+export async function* withIdleTicks<T>(
+    source: AsyncIterable<T>,
+    intervalMs = AGENT_HEARTBEAT_INTERVAL_MS,
+): AsyncGenerator<T | typeof STREAM_IDLE_TICK, void, void> {
+    const iterator = source[Symbol.asyncIterator]();
+    try {
+        while (true) {
+            const nextPromise = iterator.next();
+            while (true) {
+                const raced = await Promise.race([
+                    nextPromise.then(result => ({ kind: 'next' as const, result })),
+                    delay(intervalMs).then(() => ({ kind: 'tick' as const })),
+                ]);
+                if (raced.kind === 'tick') {
+                    yield STREAM_IDLE_TICK;
+                    continue;
+                }
+                if (raced.result.done) return;
+                yield raced.result.value;
+                break;
+            }
+        }
+    }
+    finally {
+        // 调用方提前退出 (break / throw) 时关闭底层流
+        await iterator.return?.();
+    }
+}
+
 export async function* waitForMessageMatchingWithHeartbeat(
     session: AgentSession,
     predicate: (msg: Record<string, unknown>) => boolean,

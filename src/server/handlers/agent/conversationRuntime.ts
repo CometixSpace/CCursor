@@ -17,7 +17,7 @@ import { buildMessages, workspaceUris } from './protocol'
 import { checkpoint, editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summary, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
 import { buildSummaryUserMessage, SUMMARY_SYSTEM_PROMPT } from './summaryPrompt'
 import { finalizeTaskResult, launchTaskTool, runToolCall, type TaskLaunchContext } from './toolRuntime'
-import { awaitExecResultAndClose, waitForPromiseWithHeartbeat } from './wait'
+import { awaitExecResultAndClose, STREAM_IDLE_TICK, waitForPromiseWithHeartbeat, withIdleTicks } from './wait'
 import { restoreBlobMessageToLLMMessage } from './transcript'
 import { ActiveTurnTracker, createCurrentTurnUserMessageBlob, readTurnBaseline } from './turnTracker'
 import { contextualizeDynamicMetaTools, partitionCursorBuiltinTools, shouldEnableBuiltinDynamicProfile } from './dynamicTools'
@@ -565,7 +565,12 @@ async function* performInlineAutoSummarize(params: {
       ],
     })
 
-    for await (const event of llmStream) {
+    // 首 token 前 / 推理期 SSE 静默会被客户端 stall detector 判死: 空闲时补发 heartbeat
+    for await (const event of withIdleTicks(llmStream)) {
+      if (event === STREAM_IDLE_TICK) {
+        yield heartbeat()
+        continue
+      }
       if (event.type === 'text_delta') {
         summaryText += event.text
         yield summary(event.text)

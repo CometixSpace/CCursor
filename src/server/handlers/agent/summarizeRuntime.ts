@@ -4,6 +4,7 @@ import { workspaceUris, type ParsedRunRequest } from './protocol';
 import type { AgentSession } from './session';
 import { heartbeat, checkpoint, kvMessage, summary, summaryCompleted, summaryStarted } from './stream';
 import { clampTokenDetails, computeContextUsagePercent } from './usage';
+import { STREAM_IDLE_TICK, withIdleTicks } from './wait';
 import { resolveProviderRuntime } from '../llm';
 import { hydrateHistoryEntries, repairHistoryEntries } from './historyManager';
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy';
@@ -143,7 +144,6 @@ export async function* handleSummarizeAction(
         keepTail: compactionPlan.keepTail.length,
     }, '[SUMMARIZE] LLM summary starting');
 
-    let lastHeartbeatTime = Date.now();
     try {
         const llmStream = route.provider.stream({
             model: route.model,
@@ -154,15 +154,16 @@ export async function* handleSummarizeAction(
             ],
         });
 
-        for await (const event of llmStream) {
+        // LLM 生成期间持续 yield heartbeat, 防止客户端 stall detector 误判 ——
+        // 按定时器而非"收到事件时顺带检查": 首 token 前 / 推理期没有任何事件, 旧写法在静默期发不出心跳
+        for await (const event of withIdleTicks(llmStream)) {
+            if (event === STREAM_IDLE_TICK) {
+                yield heartbeat();
+                continue;
+            }
             if (event.type === 'text_delta') {
                 summaryText += event.text;
                 yield summary(event.text);
-            }
-            // LLM 生成期间持续 yield heartbeat, 防止客户端 stall detector 误判
-            if (Date.now() - lastHeartbeatTime >= 4000) {
-                yield heartbeat();
-                lastHeartbeatTime = Date.now();
             }
         }
     } catch (error) {
