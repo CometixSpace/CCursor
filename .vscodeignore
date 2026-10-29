@@ -14,6 +14,11 @@ vsc-extension-quickstart.md
 CHANGELOG.md
 pnpm-lock.yaml
 pnpm-workspace.yaml
+# 其他包管理器的锁文件 (本项目用 pnpm; 防止贡献者本地生成的锁文件被打进 vsix)
+bun.lock
+bun.lockb
+package-lock.json
+yarn.lock
 **/tsconfig.json
 **/eslint.config.mjs
 **/*.map
