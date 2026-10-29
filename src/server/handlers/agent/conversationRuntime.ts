@@ -22,7 +22,7 @@ import { restoreBlobMessageToLLMMessage } from './transcript'
 import { ActiveTurnTracker, createCurrentTurnUserMessageBlob, readTurnBaseline } from './turnTracker'
 import { contextualizeDynamicMetaTools, partitionCursorBuiltinTools, shouldEnableBuiltinDynamicProfile } from './dynamicTools'
 import { contextualizeSubagentTools } from './subagentCatalog'
-import { addUsage, clampTokenDetails, emptyUsageTotals, estimateContextTokens, getAutoCompactThreshold, shouldTriggerCompaction } from './usage'
+import { addUsage, autoCompactFailuresAfterSuccess, clampTokenDetails, emptyUsageTotals, estimateContextTokens, getAutoCompactThreshold, shouldTriggerCompaction } from './usage'
 import { isAgentRunAbortedError, throwIfSessionCancelled } from './wait'
 import { isSessionCancelled } from './session'
 import { makeProviderError, makeToolError } from '../errors'
@@ -1409,13 +1409,20 @@ export async function* handleConversationRun(
           blobIds = []
           blobCounter = 0
           nextBlobbedMessageIndex = messages.length
-          autoCompactConsecutiveFailures = 0 // 成功后重置
+          // 压缩后仍在触发线以上视为无效压缩, 计入熔断 (见 autoCompactFailuresAfterSuccess)
+          autoCompactConsecutiveFailures = autoCompactFailuresAfterSuccess(autoCompactConsecutiveFailures, usedTokensEstimate, contextTokenLimit)
+          const stillOverThreshold = autoCompactConsecutiveFailures > 0
 
           logger.info({
             conversationId: parsed.conversationId,
             newMessageCount: messages.length,
             newUsedTokens: usedTokensEstimate,
-          }, '[AGENT] auto-summarize: state replaced, continuing agent loop')
+            ...(stillOverThreshold
+              ? { stillOverThreshold, consecutiveFailures: autoCompactConsecutiveFailures, maxFailures: MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES }
+              : {}),
+          }, stillOverThreshold
+            ? '[AGENT] auto-summarize: state replaced but still over threshold, counted as ineffective'
+            : '[AGENT] auto-summarize: state replaced, continuing agent loop')
         } else {
           autoCompactConsecutiveFailures++
           logger.warn({

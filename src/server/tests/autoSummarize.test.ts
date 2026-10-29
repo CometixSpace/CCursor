@@ -9,7 +9,7 @@ import { encodeBlob } from '../handlers/agent/blob'
 import { cacheBlob, resetBlobCacheForTests } from '../handlers/agent/blobStore'
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from '../handlers/agent/compactionStrategy'
 import { hydrateHistoryEntries, isSummaryBlobMessage } from '../handlers/agent/historyManager'
-import { clampTokenDetails, computeContextUsagePercent, getAutoCompactThreshold, shouldTriggerCompaction } from '../handlers/agent/usage'
+import { autoCompactFailuresAfterSuccess, clampTokenDetails, computeContextUsagePercent, getAutoCompactThreshold, shouldTriggerCompaction } from '../handlers/agent/usage'
 
 // ─── helpers ───
 
@@ -93,6 +93,15 @@ it('shouldTriggerCompaction never fires when the context limit is unknown (0 / n
   expect(shouldTriggerCompaction(500_000, 0)).toBe(false)
   expect(shouldTriggerCompaction(500_000, -1)).toBe(false)
   expect(shouldTriggerCompaction(500_000, 0, 85)).toBe(false)
+})
+
+it('autoCompactFailuresAfterSuccess counts an ineffective compaction toward the circuit breaker', () => {
+  const limit = 100_000 // 触发线 71808
+  // 压缩后降到线下: 清零
+  expect(autoCompactFailuresAfterSuccess(2, 30_000, limit)).toBe(0)
+  // 压缩后仍在线上: 计入, 连续三次即达到熔断 (MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES = 3)
+  expect(autoCompactFailuresAfterSuccess(0, 80_000, limit)).toBe(1)
+  expect(autoCompactFailuresAfterSuccess(2, 80_000, limit)).toBe(3)
 })
 
 it('getAutoCompactThreshold caps output reserve at 20K', () => {
