@@ -72,7 +72,8 @@ export const BYOK_REDIRECT = [
   'aiserver.v1.DashboardService/GetTeams',
   'aiserver.v1.DashboardService/GetUserPrivacyMode',
   'aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants',
-  'aiserver.v1.DashboardService/GetEffectiveUserPlugins',
+  // GetEffectiveUserPlugins 不拦截 (Issue #28): 已安装插件是服务端记录, 本地 stub
+  // 恒返回空列表, 会让「装完仍显示安装按钮」。与 ListMarketplacePlugins 一样透传官方。
   'aiserver.v1.DashboardService/IsOnNewPricing',
   'aiserver.v1.DashboardService/GetManagedSkills',
   'aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam',
