@@ -19,6 +19,11 @@ function parseBundle(source, label) {
   }
 }
 
+/**
+ * 解析 bundle，定位待改写的两处 AST 节点；只读，返回带 start/end 的节点供区间替换。
+ * 原本上游是运行时查 Statsig 开关 + whitelist；这里改为在产物里定位承载
+ * 开关名/白名单的字面量，只替换这两处
+ */
 function websocketAstInfo(source, label) {
   const ast = parseBundle(source, label);
   const gateLiterals = [];
@@ -28,10 +33,11 @@ function websocketAstInfo(source, label) {
     Literal(node) {
       if (node.value === 'nal_websocket_client') gateLiterals.push(node);
     },
+    // 以“两个关键域名同时存在”认定白名单
     ArrayExpression(node) {
       const values = node.elements
-        .filter(Boolean)
-        .map(element => element.type === 'Literal' ? element.value : undefined);
+        .filter(Boolean) // 稀疏数组空位为 null
+        .map(element => element.type === 'Literal' ? element.value : undefined); // 非字面量元素记为 undefined，不会误命中
       if (values.includes('https://api.playground.cursor.sh') && values.includes('https://api2.cursor.sh')) {
         acceptedOriginArrays.push(node);
       }
@@ -49,6 +55,11 @@ function hasOriginsMarker(source) {
   return source.includes(AGENT_WS_ORIGINS_MARKER) || source.includes(OLD_ORIGINS_MARKER);
 }
 
+/**
+ * 判断 bundle 是否包含 Agent WebSocket 代码
+ * 旧版以开关名作为判据，上游改名即误判为“无 WS”并静默跳过（fail-open）；
+ * 现改用与灰度值无关的导出符号名 + 协议路径，二者必须同时存在，改名时失败关闭（fail-closed）。
+ */
 export function hasAgentWebSocketStack(source) {
   // Export name + protocol path is independent of feature-gate rollout values.
   // A renamed gate therefore fails closed instead of being mistaken for no WS.
@@ -57,7 +68,9 @@ export function hasAgentWebSocketStack(source) {
 }
 
 export function isAgentWebSocketDisabled(source, label = 'Agent network bundle') {
+  // 没有 WS 栈 -> 无修补目标。
   if (!hasAgentWebSocketStack(source)) return true;
+  // marker 表示“本工具已打过补丁”,不影响 AST 校验
   if (!hasGateMarker(source) || !hasOriginsMarker(source)) return false;
   const info = websocketAstInfo(source, label);
   return info.gateLiterals.length === 0 && info.acceptedOriginArrays.length === 0;

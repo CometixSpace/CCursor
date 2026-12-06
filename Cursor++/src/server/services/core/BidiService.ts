@@ -23,7 +23,7 @@ export default (router: ConnectRouter) => {
                 logger.info({ requestId, dataLen: data.length, seqno: Number(req.appendSeqno) }, '[SVC] BidiAppend');
                 appendMessage(requestId, data);
             } else {
-                logger.warn({ hasRequestId: !!requestId, hasData: !!req.data, hasDataBinary: !!req.dataBinary?.length }, '[SVC] BidiAppend missing fields');
+                logger.warn({ hasRequestId: !!requestId, hasData: !!req.data, hasDataBinary: !!req.dataBinary?.length }, '[SVC] BidiAppend missing fields'); // 这里添加了对dataBinary的字节长度判断，看它是否为0，用 `?.` 是因为其有可能为undefined，反而会报错：`TypeError: Cannot read properties of undefined (reading 'length')`
             }
             return {};
         },
