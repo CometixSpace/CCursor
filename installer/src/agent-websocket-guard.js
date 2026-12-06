@@ -19,14 +19,41 @@ function parseBundle(source, label) {
   }
 }
 
+function propertyName(node) {
+  if (node?.type !== 'Property' || node.computed) return undefined;
+  return node.key.type === 'Identifier' ? node.key.name : node.key.value;
+}
+
+function booleanValue(node) {
+  if (node.type === 'Literal' && typeof node.value === 'boolean') return node.value;
+  if (node.type === 'UnaryExpression' && node.operator === '!'
+    && node.argument.type === 'Literal' && [0, 1].includes(node.argument.value)) return !node.argument.value;
+  return undefined;
+}
+
+function isGateDefinition(node, ancestors) {
+  const property = ancestors[ancestors.length - 2];
+  const isEntryKey = property?.type === 'Property' && property.key === node;
+  const object = isEntryKey ? property.value : ancestors[ancestors.length - 3];
+  const entry = isEntryKey ? property : ancestors[ancestors.length - 4];
+  if ((!isEntryKey && (propertyName(property) !== 'name' || property.value !== node))
+    || object?.type !== 'ObjectExpression'
+    || propertyName(entry) !== 'nal_websocket_client' || entry.value !== object) return false;
+
+  return object.properties.some(p => propertyName(p) === 'name' && p.value.type === 'Literal' && p.value.value === 'nal_websocket_client')
+    && object.properties.some(p => propertyName(p) === 'client' && booleanValue(p.value) === true)
+    && object.properties.some(p => propertyName(p) === 'default' && booleanValue(p.value) !== undefined);
+}
+
 function websocketAstInfo(source, label) {
   const ast = parseBundle(source, label);
   const gateLiterals = [];
   const acceptedOriginArrays = [];
 
-  walk.simple(ast, {
-    Literal(node) {
-      if (node.value === 'nal_websocket_client') gateLiterals.push(node);
+  walk.ancestor(ast, {
+    Literal(node, _state, ancestors) {
+      // Cursor 3.33 also embeds the gate registry; its name is not a lookup.
+      if (node.value === 'nal_websocket_client' && !isGateDefinition(node, ancestors)) gateLiterals.push(node);
     },
     ArrayExpression(node) {
       const values = node.elements
