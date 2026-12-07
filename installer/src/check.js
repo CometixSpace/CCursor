@@ -8,6 +8,8 @@ import { checkAgentHostPatch } from './patch-agent-host.js';
 import { checkProxy39Patch, needsProxy39Patch } from './patch-proxy-39.js';
 import { isInjectCurrent, isInjectPatched } from './patch-inject.js';
 import { hasAgentHostTopology, isAgentHostTopologyGuarded, locateTopologyRhs } from './agent-host-topology.js';
+import { hasMessageEditModel, patchMessageEditModel } from './message-edit-model.js';
+import { hasMessageEditFileDrop, isMessageEditFileDropPatched, patchMessageEditFileDrop } from './message-edit-file-drop.js';
 
 const ok = s => `\x1b[32m✓ ${s}\x1b[0m`;
 const fail = s => `\x1b[31m✗ ${s}\x1b[0m`;
@@ -34,6 +36,16 @@ export async function check() {
       continue;
     }
     const wb = readFileSync(file, 'utf-8');
+    if (hasMessageEditModel(wb)) {
+      try {
+        const editModel = patchMessageEditModel(wb, label);
+        console.log(ok(`History message model (${label}): ${editModel.changed ? 'matchable' : 'patched'}`));
+      }
+      catch (error) {
+        console.log(fail(`History message model (${label}): ${error.message}`));
+        allOk = false;
+      }
+    }
     // 远端窗口 agent host 拓扑守卫 (3.13+): 干跑定位赋值点, 与 hook 注入同批写入
     if (!hasAgentHostTopology(wb)) {
       console.log(info(`Agent host topology (${label}): not present (pre-3.13, OK)`));
@@ -47,6 +59,22 @@ export async function check() {
       }
       catch (error) {
         console.log(fail(`Agent host topology (${label}): ${error.message}`));
+        allOk = false;
+      }
+    }
+    if (!hasMessageEditFileDrop(wb)) {
+      console.log(info(`Message edit file drop (${label}): not present (older editor, OK)`));
+    }
+    else if (isMessageEditFileDropPatched(wb)) {
+      console.log(ok(`Message edit file drop (${label}): patched`));
+    }
+    else {
+      try {
+        patchMessageEditFileDrop(wb, label);
+        console.log(ok(`Message edit file drop (${label}): matchable`));
+      }
+      catch (error) {
+        console.log(fail(`Message edit file drop (${label}): ${error.message}`));
         allOk = false;
       }
     }
