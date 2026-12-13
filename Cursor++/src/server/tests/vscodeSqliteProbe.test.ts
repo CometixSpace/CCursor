@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-const CURSOR_APP_PATH = '/Applications/Cursor.app/Contents/Resources/app/'
+const CURSOR_APP_PATH = join(process.env.CURSOR_APP_ROOT || '/Applications/Cursor.app/Contents/Resources/app', '/')
 
 const fs = require('node:fs') as { existsSync: typeof ExistsSync }
 

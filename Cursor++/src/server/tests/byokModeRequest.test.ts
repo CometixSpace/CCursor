@@ -13,19 +13,19 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
  * 路径确实位于临时目录内, 绝不触碰真实配置。
  */
 const tmp = mkdtempSync(join(tmpdir(), 'ccursor-byok-mode-'))
-const realHome = process.env.HOME
 let store: typeof import('../config/routesStore')
 let paths: typeof import('../config/paths')
 
 beforeAll(async () => {
-  process.env.HOME = tmp
+  vi.stubEnv('HOME', tmp)
+  vi.stubEnv('USERPROFILE', tmp)
   paths = await import('../config/paths')
   store = await import('../config/routesStore')
   await store.ensureRoutesFile()
 })
 
 afterAll(() => {
-  process.env.HOME = realHome
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   rmSync(tmp, { recursive: true, force: true })
 })
