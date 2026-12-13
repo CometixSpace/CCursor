@@ -72,7 +72,10 @@ export function finalizeToolCall(params: {
         }
     }
 
-    let resultText = buildToolResultText(params.cursorToolType, toolResult, params.input);
+    // Search provenance belongs in the model digest only. The completion frame
+    // must still use the normalized WebSearchSuccess protobuf fields below.
+    const modelResult = params.cursorToolType === 'webSearchToolCall' ? params.rawToolResult : toolResult;
+    let resultText = buildToolResultText(params.cursorToolType, modelResult, params.input);
     if (params.cursorToolType === 'readToolCall' && toolResult.result?.case === 'success') {
         const success = toolResult.result.value as Record<string, unknown>;
         const relatedRules = Array.isArray(success.relatedCursorRules)

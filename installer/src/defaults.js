@@ -131,6 +131,7 @@ export const WEB_TOOLS_FILE_NAME = 'web-tools.json';
 
 export const DEFAULT_WEB_TOOLS = {
   $schemaVersion: 1,
+  proxyUrl: '',
   search: {
     providers: [
       { id: 'default-ddg', type: 'duckduckgo', enabled: true },
@@ -139,11 +140,21 @@ export const DEFAULT_WEB_TOOLS = {
       { id: 'default-brave', type: 'brave', enabled: false },
       { id: 'default-jina', type: 'jina', enabled: false },
       { id: 'default-firecrawl', type: 'firecrawl', enabled: false },
+      { id: 'default-serper', type: 'serper', enabled: false },
+      { id: 'default-bocha', type: 'bocha', enabled: false },
+      { id: 'default-searxng', type: 'searxng', enabled: false },
     ],
     parallel: false,
     maxResults: 10,
+    timeoutMs: 15_000,
+    cacheTtlSec: 300,
+    maxOutputChars: 28_000,
+    maxSnippetChars: 1500,
+    fallbackToDdg: false,
   },
   fetch: {
     provider: 'builtin',
+    timeoutMs: 30_000,
+    maxOutputChars: 32_000,
   },
 };

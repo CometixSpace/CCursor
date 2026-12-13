@@ -1,25 +1,120 @@
-import { getFetchConfig, getSearchConfig } from '../../config/searchConfigStore'
-import { loadSupermarkdown, supermarkdownUnavailableMessage } from './supermarkdown'
+import type { SearchProviderEntry, WebToolsConfig } from '../../data/defaults'
+import type { ProviderResults, WebRequest } from './webProviders'
+import type { SearchRef, SearchRequest } from './webSearch'
+import { createHash } from 'node:crypto'
+import { getWebTools, normalizeWebTools, onWebToolsChange } from '../../config/searchConfigStore'
 import { logger } from '../../logger'
+import { createProxiedFetch } from '../llm/proxyFetch'
+import { loadSupermarkdown, supermarkdownUnavailableMessage } from './supermarkdown'
+import { obj, str } from './toolkit/shared'
+import { searchWithProvider, USER_AGENT } from './webProviders'
+import { fuseSearchResults, parseSearchRequest } from './webSearch'
 
-const FETCH_TIMEOUT_MS = 30_000
+export type { SearchRef } from './webSearch'
+
+const proxyFetches = new Map<string, ReturnType<typeof createProxiedFetch>>()
+
+function webFetch(proxyUrl?: string): typeof globalThis.fetch {
+  if (!proxyUrl)
+    return globalThis.fetch
+  const cached = proxyFetches.get(proxyUrl)
+  if (cached)
+    return cached
+  if (!/^https?:\/\//i.test(proxyUrl))
+    throw new Error('Expected an HTTP(S) proxy URL')
+  const request = createProxiedFetch(proxyUrl)
+  // Draft tests can use different proxies without ever saving a configuration.
+  if (proxyFetches.size >= 4) {
+    const [oldest, previous] = proxyFetches.entries().next().value!
+    proxyFetches.delete(oldest)
+    void previous.close?.().catch(() => logger.warn('[WEB] Could not close proxy'))
+  }
+  proxyFetches.set(proxyUrl, request)
+  return request
+}
+
+function webRequest(proxyUrl: string | undefined, timeoutMs: number): WebRequest {
+  return async (url, init) => {
+    const signal = AbortSignal.timeout(timeoutMs)
+    const response = await webFetch(proxyUrl)(url, { ...init, signal })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(`HTTP ${response.status} ${response.statusText || ''}`.trim())
+    }
+    return response
+  }
+}
+
+interface FetchResult {
+  url: string
+  markdown: string
+}
+
+export interface SearchResult {
+  query: string
+  references: SearchRef[]
+  providers: string[]
+  warnings: string[]
+  answer?: string
+}
+
+interface CacheEntry<T> { value: T, expiresAt: number }
+const fetchCache = new Map<string, CacheEntry<FetchResult>>()
+const searchCache = new Map<string, CacheEntry<SearchResult>>()
+
+onWebToolsChange(() => {
+  searchCache.clear()
+  fetchCache.clear()
+})
+
+// Include the complete request and settings, without retaining credentials in keys.
+// A request finishing after a reload cannot populate the new configuration's key.
+function cacheKey(...parts: unknown[]): string {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+}
+
+function readCache<T>(cache: Map<string, CacheEntry<T>>, key: string): T | undefined {
+  const entry = cache.get(key)
+  if (entry && entry.expiresAt > Date.now())
+    return entry.value
+  cache.delete(key)
+}
+
+function writeCache<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T, ttlMs: number) {
+  if (cache.size >= 100)
+    cache.delete(cache.keys().next().value!)
+  cache.set(key, { value, expiresAt: Date.now() + ttlMs })
+}
+
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_MARKDOWN_CHARS = 100_000
-const CACHE_TTL_MS = 5 * 60_000
-const BINARY_TYPES = /^(image|video|audio|application\/pdf|application\/octet-stream|application\/zip)/
-const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Cursor/3.4 Chrome/131.0.0.0 Safari/537.36'
+const FETCH_CACHE_TTL_MS = 5 * 60_000
+const BINARY_TYPES = /^(?:image|video|audio|application\/pdf|application\/octet-stream|application\/zip)/
 
 const EXCLUDE_SELECTORS = [
-  'nav', 'header', 'footer', 'aside',
-  '.sidebar', '.navigation', '.menu', '.nav',
-  '.advertisement', '.ads', '#ads', '.ad-container',
-  '.related-posts', '.comments', '.social-share',
-  'script', 'style', 'noscript', 'iframe',
-  '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
+  'nav',
+  'header',
+  'footer',
+  'aside',
+  '.sidebar',
+  '.navigation',
+  '.menu',
+  '.nav',
+  '.advertisement',
+  '.ads',
+  '#ads',
+  '.ad-container',
+  '.related-posts',
+  '.comments',
+  '.social-share',
+  'script',
+  'style',
+  'noscript',
+  'iframe',
+  '[role="navigation"]',
+  '[role="banner"]',
+  '[role="contentinfo"]',
 ]
-
-interface CacheEntry { markdown: string, url: string, expiresAt: number }
-const fetchCache = new Map<string, CacheEntry>()
 
 function isValidUrl(url: string): boolean {
   try {
@@ -27,9 +122,9 @@ function isValidUrl(url: string): boolean {
     if (u.protocol !== 'http:' && u.protocol !== 'https:')
       return false
     const host = u.hostname.toLowerCase()
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0')
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '0.0.0.0')
       return false
-    if (/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host))
+    if (/^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host))
       return false
     return true
   }
@@ -61,347 +156,216 @@ function htmlToMarkdown(html: string, sourceUrl: string): string {
   }
 }
 
-function fallbackStripHtml(html: string, sourceUrl: string): string {
-  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
-  const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, '')).trim() : sourceUrl
-  const body = decodeHtmlEntities(
-    html
-      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/p>/gi, '\n\n')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s{2,}/g, ' ')
-      .trim(),
-  ).slice(0, MAX_MARKDOWN_CHARS)
-  return `# ${title}\n\nSource: ${sourceUrl}\n\n${body}`
-}
-
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, '\'')
-    .replace(/&nbsp;/g, ' ')
-}
-
-async function fetchBuiltin(url: string): Promise<{ url: string, markdown: string }> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
-  try {
-    const response = await fetch(url, {
-      headers: { 'user-agent': USER_AGENT, 'accept': 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8' },
-      redirect: 'follow',
-      signal: controller.signal,
-    })
-    if (!response.ok)
-      throw new Error(`HTTP ${response.status} ${response.statusText}`)
-    const contentType = response.headers.get('content-type') ?? ''
-    if (BINARY_TYPES.test(contentType))
-      throw new Error(`binary content type not supported: ${contentType}`)
-    const contentLength = response.headers.get('content-length')
-    if (contentLength && Number(contentLength) > MAX_RESPONSE_BYTES)
-      throw new Error(`response too large: ${contentLength} bytes`)
-    const text = await response.text()
-    if (text.length > MAX_RESPONSE_BYTES)
-      throw new Error(`response body too large: ${text.length} bytes`)
-    const finalUrl = response.url || url
-    let markdown: string
-    if (contentType.includes('text/html') || /^<!doctype html/i.test(text) || /<html[\s>]/i.test(text))
-      markdown = htmlToMarkdown(text, finalUrl)
-    else if (contentType.includes('application/json')) {
-      try { markdown = `# ${finalUrl}\n\n\`\`\`json\n${JSON.stringify(JSON.parse(text), null, 2).slice(0, MAX_MARKDOWN_CHARS)}\n\`\`\`` }
-      catch { markdown = `# ${finalUrl}\n\n\`\`\`\n${text.slice(0, MAX_MARKDOWN_CHARS)}\n\`\`\`` }
+async function fetchBuiltin(url: string, request: WebRequest): Promise<FetchResult> {
+  const response = await request(url, {
+    headers: { 'user-agent': USER_AGENT, 'accept': 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8' },
+    redirect: 'follow',
+  })
+  const contentType = response.headers.get('content-type') ?? ''
+  if (BINARY_TYPES.test(contentType))
+    throw new Error(`binary content type not supported: ${contentType}`)
+  const contentLength = response.headers.get('content-length')
+  if (contentLength && Number(contentLength) > MAX_RESPONSE_BYTES)
+    throw new Error(`response too large: ${contentLength} bytes`)
+  const text = await response.text()
+  if (text.length > MAX_RESPONSE_BYTES)
+    throw new Error(`response body too large: ${text.length} bytes`)
+  const finalUrl = response.url || url
+  let markdown: string
+  if (contentType.includes('text/html') || /^<!doctype html/i.test(text) || /<html[\s>]/i.test(text)) {
+    markdown = htmlToMarkdown(text, finalUrl)
+  }
+  else if (contentType.includes('application/json')) {
+    try {
+      markdown = `# ${finalUrl}\n\n\`\`\`json\n${JSON.stringify(JSON.parse(text), null, 2).slice(0, MAX_MARKDOWN_CHARS)}\n\`\`\``
     }
-    else { markdown = `# ${finalUrl}\n\n${text.slice(0, MAX_MARKDOWN_CHARS)}` }
-    return { url: finalUrl, markdown }
+    catch {
+      markdown = `# ${finalUrl}\n\n\`\`\`\n${text.slice(0, MAX_MARKDOWN_CHARS)}\n\`\`\``
+    }
   }
-  finally { clearTimeout(timer) }
+  else {
+    markdown = `# ${finalUrl}\n\n${text.slice(0, MAX_MARKDOWN_CHARS)}`
+  }
+  return { url: finalUrl, markdown }
 }
 
-async function fetchJina(url: string, apiKey: string): Promise<{ url: string, markdown: string }> {
-  const headers: Record<string, string> = { 'Accept': 'application/json' }
-  if (apiKey)
-    headers.Authorization = `Bearer ${apiKey}`
-  const response = await fetch(`https://r.jina.ai/${url}`, {
-    headers,
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  })
-  if (!response.ok)
-    throw new Error(`Jina reader failed: ${response.status}`)
-  const json = await response.json() as any
-  const data = json.data || json
+async function fetchReader(url: string, cfg: WebToolsConfig['fetch'], request: WebRequest): Promise<FetchResult> {
+  const jina = cfg.provider === 'jina'
+  const key = (jina ? cfg.jina : cfg.firecrawl)?.apiKey?.trim()
+  const auth: Record<string, string> = key ? { Authorization: `Bearer ${key}` } : {}
+  const base = (cfg.firecrawl?.baseUrl?.trim() || 'https://api.firecrawl.dev').replace(/\/+$/, '')
+  const response = jina
+    ? await request(`https://r.jina.ai/${url}`, { headers: { Accept: 'application/json', ...auth } })
+    : await request(`${base}/v1/scrape`, {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, formats: ['markdown'] }),
+      })
+  const json = obj(await response.json())
+  const data = obj(json.data ?? json)
+  const content = jina ? str(data.content) || str(data.text) : str(data.markdown) || str(data.content)
+  if (!content)
+    throw new Error(`${cfg.provider} returned no page content`)
   return {
-    url: data.url || url,
-    markdown: (data.content || data.text || '').slice(0, MAX_MARKDOWN_CHARS),
+    url: (jina ? str(data.url) : str(obj(data.metadata).sourceURL)) || url,
+    markdown: content.slice(0, MAX_MARKDOWN_CHARS),
   }
 }
 
-async function fetchFirecrawl(url: string, apiKey: string, baseUrl?: string): Promise<{ url: string, markdown: string }> {
-  const endpoint = `${(baseUrl || 'https://api.firecrawl.dev').replace(/\/+$/, '')}/v1/scrape`
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, formats: ['markdown'] }),
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  })
-  if (!response.ok)
-    throw new Error(`Firecrawl scrape failed: ${response.status}`)
-  const json = await response.json() as any
-  const data = json.data || json
-  return {
-    url: data.metadata?.sourceURL || url,
-    markdown: (data.markdown || data.content || '').slice(0, MAX_MARKDOWN_CHARS),
-  }
-}
-
-export async function performWebFetch(url: string): Promise<{ url: string, markdown: string }> {
+export async function performWebFetch(url: string, config = getWebTools()): Promise<FetchResult> {
   if (!isValidUrl(url))
     throw new Error(`invalid or blocked URL: ${url}`)
-
-  const cached = fetchCache.get(url)
-  if (cached && cached.expiresAt > Date.now())
-    return { url: cached.url, markdown: cached.markdown }
-
-  const cfg = getFetchConfig()
-  let result: { url: string, markdown: string }
-
-  switch (cfg.provider) {
-    case 'jina':
-      result = await fetchJina(url, cfg.jina?.apiKey || '')
-      break
-    case 'firecrawl':
-      result = await fetchFirecrawl(url, cfg.firecrawl?.apiKey || '', cfg.firecrawl?.baseUrl)
-      break
-    default:
-      result = await fetchBuiltin(url)
-  }
-
-  fetchCache.set(url, { markdown: result.markdown, url: result.url, expiresAt: Date.now() + CACHE_TTL_MS })
-  logger.info({ url: result.url, mdLen: result.markdown.length, provider: cfg.provider }, '[WEB] fetch completed')
+  const { fetch: cfg, proxyUrl } = config
+  const key = cacheKey(url, cfg, proxyUrl)
+  const cached = readCache(fetchCache, key)
+  if (cached)
+    return cached
+  const request = webRequest(proxyUrl, cfg.timeoutMs)
+  const result = cfg.provider === 'builtin' ? await fetchBuiltin(url, request) : await fetchReader(url, cfg, request)
+  writeCache(fetchCache, key, result, FETCH_CACHE_TTL_MS)
   return result
 }
 
-function stripTags(html: string): string {
-  return decodeHtmlEntities(
-    html
-      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/p>/gi, '\n\n')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s{2,}/g, ' ')
-      .trim(),
-  )
+export interface SearchDiagnostic {
+  provider: string
+  ok: boolean
+  elapsedMs: number
+  count: number
+  topDomain?: string
+  error?: string
 }
 
-function decodeDuckDuckGoHref(href: string): string {
+export interface SearchTestResult {
+  diagnostics: SearchDiagnostic[]
+  total: number
+}
+
+interface SearchAttempt extends ProviderResults {
+  diagnostic: SearchDiagnostic
+  query: string
+  priority: number
+}
+
+const DDG: SearchProviderEntry = { id: 'fallback-ddg', type: 'duckduckgo', enabled: true }
+
+function enabledProviders(config: WebToolsConfig): SearchProviderEntry[] {
+  const enabled = config.search.providers.filter(provider => provider.enabled)
+  return enabled.length ? enabled : [DDG]
+}
+
+async function runProvider(
+  provider: SearchProviderEntry,
+  priority: number,
+  query: string,
+  params: SearchRequest,
+  config: WebToolsConfig,
+): Promise<SearchAttempt> {
+  const started = performance.now()
+  const { timeoutMs, maxSnippetChars } = config.search
+  let results: ProviderResults = { references: [] }
+  let error: string | undefined
   try {
-    const u = new URL(href, 'https://duckduckgo.com')
-    const uddg = u.searchParams.get('uddg')
-    return uddg ? decodeURIComponent(uddg) : u.toString()
+    results = await searchWithProvider(provider, query, params, maxSnippetChars, webRequest(config.proxyUrl, timeoutMs))
   }
-  catch {
-    return href
-  }
-}
-
-// ── Search: multi-provider dispatch ──
-
-import type { FetchProviderConfig, SearchProviderEntry, WebToolsConfig } from '../../data/defaults'
-
-export type SearchRef = { title: string, url: string, chunk: string }
-
-async function searchDuckDuckGo(searchTerm: string, max: number): Promise<SearchRef[]> {
-  const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(searchTerm)}`
-  const response = await fetch(searchUrl, {
-    headers: { 'user-agent': USER_AGENT, 'accept': 'text/html' },
-    redirect: 'follow',
-  })
-  if (!response.ok)
-    throw new Error(`DDG search failed: ${response.status}`)
-  const html = await response.text()
-  const refs: SearchRef[] = []
-  const regex = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]{0,1200}?(?:<a[^>]+class="result__snippet"[^>]*>|<div[^>]+class="result__snippet"[^>]*>)([\s\S]*?)(?:<\/a>|<\/div>)/gi
-  let match: RegExpExecArray | null
-  while ((match = regex.exec(html)) && refs.length < max) {
-    const href = decodeDuckDuckGoHref(match[1])
-    const title = stripTags(match[2])
-    const chunk = stripTags(match[3]).slice(0, 400)
-    if (title && href)
-      refs.push({ title, url: href, chunk })
-  }
-  if (refs.length === 0) {
-    const fallback = /<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
-    while ((match = fallback.exec(html)) && refs.length < max) {
-      const href = decodeDuckDuckGoHref(match[1])
-      const title = stripTags(match[2])
-      if (href.startsWith('http') && title && title.length >= 3)
-        refs.push({ title, url: href, chunk: '' })
+  catch (err) {
+    error = err instanceof Error && err.name === 'TimeoutError'
+      ? `Timed out after ${timeoutMs} ms`
+      : (err instanceof Error ? err.message : String(err)) || 'Search failed'
+    for (const secret of [provider.apiKey, config.proxyUrl]) {
+      if (secret)
+        error = error.replaceAll(secret, '[redacted]')
     }
   }
-  return refs
-}
-
-async function searchExa(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
-  const res = await fetch('https://api.exa.ai/search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-    body: JSON.stringify({ query: searchTerm, numResults: max, contents: { highlights: true } }),
-    signal: AbortSignal.timeout(15_000),
-  })
-  if (!res.ok)
-    throw new Error(`Exa search failed: ${res.status}`)
-  const json = await res.json() as any
-  return (json.results || []).map((r: any) => ({
-    title: r.title || '',
-    url: r.url || '',
-    chunk: r.highlights?.join('\n') || r.summary || r.text?.slice(0, 1000) || '',
-  })).filter((r: SearchRef) => r.title && r.url)
-}
-
-async function searchTavily(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
-  const res = await fetch('https://api.tavily.com/search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_key: apiKey, query: searchTerm, max_results: max }),
-    signal: AbortSignal.timeout(15_000),
-  })
-  if (!res.ok)
-    throw new Error(`Tavily search failed: ${res.status}`)
-  const json = await res.json() as any
-  return (json.results || []).map((r: any) => ({
-    title: r.title || '',
-    url: r.url || '',
-    chunk: (r.content || '').slice(0, 1000),
-  })).filter((r: SearchRef) => r.title && r.url)
-}
-
-async function searchBrave(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
-  const params = new URLSearchParams({ q: searchTerm, count: String(max), extra_snippets: '1' })
-  const res = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
-    headers: { 'Accept': 'application/json', 'X-Subscription-Token': apiKey },
-    signal: AbortSignal.timeout(15_000),
-  })
-  if (!res.ok)
-    throw new Error(`Brave search failed: ${res.status}`)
-  const json = await res.json() as any
-  return (json.web?.results || []).map((r: any) => ({
-    title: r.title || '',
-    url: r.url || '',
-    chunk: [r.description, ...(r.extra_snippets || [])].filter(Boolean).join('\n').slice(0, 1000),
-  })).filter((r: SearchRef) => r.title && r.url)
-}
-
-async function searchJina(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
-  const headers: Record<string, string> = {
-    'Accept': 'application/json',
-    'Content-Type': 'application/json',
-  }
-  if (apiKey)
-    headers.Authorization = `Bearer ${apiKey}`
-  headers['X-Respond-With'] = 'no-content'
-
-  const response = await fetch('https://s.jina.ai/', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ q: searchTerm, num: max }),
-    signal: AbortSignal.timeout(15_000),
-  })
-  if (!response.ok)
-    throw new Error(`Jina search failed: ${response.status}`)
-  const json = await response.json() as any
-  return (json.data || []).map((r: any) => ({
-    title: r.title || '',
-    url: r.url || '',
-    chunk: (r.description || r.content || '').slice(0, 1000),
-  })).filter((r: SearchRef) => r.title && r.url)
-}
-
-async function searchFirecrawl(apiKey: string, searchTerm: string, max: number, baseUrl?: string): Promise<SearchRef[]> {
-  const endpoint = `${(baseUrl || 'https://api.firecrawl.dev').replace(/\/+$/, '')}/v1/search`
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: searchTerm, limit: max }),
-    signal: AbortSignal.timeout(15_000),
-  })
-  if (!response.ok)
-    throw new Error(`Firecrawl search failed: ${response.status}`)
-  const json = await response.json() as any
-  return (json.data || []).map((r: any) => ({
-    title: r.title || r.metadata?.title || '',
-    url: r.url || '',
-    chunk: (r.markdown || r.content || r.description || '').slice(0, 1000),
-  })).filter((r: SearchRef) => r.title && r.url)
-}
-
-async function searchWithProvider(provider: SearchProviderEntry, searchTerm: string, max: number): Promise<SearchRef[]> {
-  switch (provider.type) {
-    case 'duckduckgo': return searchDuckDuckGo(searchTerm, max)
-    case 'exa': return searchExa(provider.apiKey!, searchTerm, max)
-    case 'tavily': return searchTavily(provider.apiKey!, searchTerm, max)
-    case 'brave': return searchBrave(provider.apiKey!, searchTerm, max)
-    case 'jina': return searchJina(provider.apiKey || '', searchTerm, max)
-    case 'firecrawl': return searchFirecrawl(provider.apiKey!, searchTerm, max)
-    default: throw new Error(`unknown search provider: ${provider.type}`)
+  const first = results.references[0]
+  return {
+    ...results,
+    priority,
+    query,
+    diagnostic: {
+      provider: provider.type,
+      ok: !error,
+      elapsedMs: Math.round(performance.now() - started),
+      count: results.references.length,
+      topDomain: first && new URL(first.url).hostname,
+      error,
+    },
   }
 }
 
-function deduplicateResults(results: SearchRef[], max: number): SearchRef[] {
-  const seen = new Set<string>()
-  const deduped: SearchRef[] = []
-  for (const r of results) {
-    try {
-      const u = new URL(r.url)
-      const key = `${u.hostname}${u.pathname}`
-      if (seen.has(key))
-        continue
-      seen.add(key)
-      deduped.push(r)
-      if (deduped.length >= max)
-        break
+async function searchQuery(query: string, params: SearchRequest, config: WebToolsConfig): Promise<SearchAttempt[]> {
+  const providers = enabledProviders(config)
+  const run = (provider: SearchProviderEntry, index: number) => runProvider(provider, index, query, params, config)
+  if (config.search.parallel)
+    return Promise.all(providers.map(run))
+
+  if (config.search.fallbackToDdg && !providers.some(p => p.type === 'duckduckgo'))
+    providers.push(DDG)
+  const attempts: SearchAttempt[] = []
+  for (const [index, provider] of providers.entries()) {
+    const attempt = await run(provider, index)
+    attempts.push(attempt)
+    if (attempt.references.length || attempt.answer)
+      break
+  }
+  return attempts
+}
+
+export async function performWebSearch(
+  input: string | Record<string, unknown>,
+  config: WebToolsConfig | WebToolsConfig['search'] = getWebTools(),
+): Promise<SearchResult> {
+  const settings = 'search' in config ? config : normalizeWebTools({ search: config })
+  const { search, proxyUrl } = settings
+  const params = parseSearchRequest(input, search.maxResults)
+  const key = cacheKey(params, search, proxyUrl)
+  if (search.cacheTtlSec > 0) {
+    const cached = readCache(searchCache, key)
+    if (cached)
+      return cached
+  }
+
+  const batches = await Promise.all(params.queries.map(query => searchQuery(query, params, settings)))
+  const attempts = batches.flat().sort((a, b) => a.priority - b.priority)
+  const byProvider = new Map<number, SearchRef[][]>()
+  const warnings: string[] = []
+  for (const { diagnostic, query, priority, references } of attempts) {
+    if (!diagnostic.ok) {
+      const context = params.queries.length > 1 ? ` (${query})` : ''
+      warnings.push(`${diagnostic.provider}${context}: ${diagnostic.error}`)
+      continue
     }
-    catch {
-      deduped.push(r)
-    }
+    const lists = byProvider.get(priority) ?? []
+    lists.push(references)
+    byProvider.set(priority, lists)
   }
-  return deduped
+  if (!byProvider.size)
+    throw new Error(`All web search providers failed: ${warnings.join('; ')}`)
+
+  // Fuse queries within each engine first. Multiple variants of a query should
+  // not give one engine extra votes or crowd other engines out of the top slots.
+  const rankings = [...byProvider.values()].map(lists =>
+    lists.length === 1 ? lists[0] : fuseSearchResults(lists))
+  const result: SearchResult = {
+    query: params.queries.join(' | '),
+    references: fuseSearchResults(rankings, params.maxResults),
+    providers: [...new Set(attempts.map(a => a.diagnostic.provider))],
+    warnings,
+    answer: attempts.find(a => a.answer)?.answer,
+  }
+  if (search.cacheTtlSec > 0 && !warnings.length)
+    writeCache(searchCache, key, result, search.cacheTtlSec * 1000)
+  return result
 }
 
-export async function performWebSearch(searchTerm: string, config?: WebToolsConfig['search']): Promise<SearchRef[]> {
-  const cfg = config ?? getSearchConfig()
-  const enabled = cfg.providers.filter(p => p.enabled && (p.type === 'duckduckgo' || p.apiKey))
-  if (enabled.length === 0) {
-    return searchDuckDuckGo(searchTerm, cfg.maxResults)
-  }
-
-  if (cfg.parallel && enabled.length > 1) {
-    const settled = await Promise.allSettled(
-      enabled.map(p => searchWithProvider(p, searchTerm, cfg.maxResults)),
-    )
-    const merged: SearchRef[] = []
-    for (const r of settled) {
-      if (r.status === 'fulfilled')
-        merged.push(...r.value)
-      else
-        logger.warn({ error: r.reason?.message }, '[WEB] parallel search provider failed')
-    }
-    const deduped = deduplicateResults(merged, cfg.maxResults)
-    logger.info({ searchTerm, providers: enabled.length, total: merged.length, deduped: deduped.length }, '[WEB] parallel search completed')
-    return deduped
-  }
-
-  const provider = enabled[0]
-  try {
-    const results = await searchWithProvider(provider, searchTerm, cfg.maxResults)
-    logger.info({ searchTerm, provider: provider.type, results: results.length }, '[WEB] search completed')
-    return results
-  }
-  catch (e) {
-    logger.warn({ provider: provider.type, error: (e as Error).message }, '[WEB] primary search failed, fallback to DDG')
-    return searchDuckDuckGo(searchTerm, cfg.maxResults)
+// Always test every enabled provider directly, even for a serial draft. Do not
+// read or populate the agent's cache, or persist any of the draft's settings.
+export async function testWebSearchProviders(query: string, draft: WebToolsConfig): Promise<SearchTestResult> {
+  const config = normalizeWebTools(draft)
+  const params = parseSearchRequest(query, config.search.maxResults)
+  const attempts = await Promise.all(enabledProviders(config).map((provider, index) =>
+    runProvider(provider, index, params.queries[0], params, config)))
+  return {
+    diagnostics: attempts.map(a => a.diagnostic),
+    total: fuseSearchResults(attempts.map(a => a.references), params.maxResults).length,
   }
 }

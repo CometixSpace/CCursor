@@ -14,18 +14,41 @@ function clone<T>(value: T): T {
 
 let cache: WebToolsConfig | null = null
 
-function withFallback(loaded: Partial<WebToolsConfig> | null): WebToolsConfig {
+type StoredWebTools = Partial<Pick<WebToolsConfig, '$schemaVersion' | 'proxyUrl'>> & {
+  search?: Partial<WebToolsConfig['search']>
+  fetch?: Partial<WebToolsConfig['fetch']>
+}
+
+function integer(value: number | undefined, fallback: number, min = 1): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min ? value : fallback
+}
+
+export function normalizeWebTools(loaded: StoredWebTools | null): WebToolsConfig {
   if (!loaded)
     return clone(DEFAULT_WEB_TOOLS)
+  const { search, fetch } = DEFAULT_WEB_TOOLS
+  const existing = loaded.search?.providers
+  // Array order is priority. A migration must never opt users into another engine.
+  const providers = Array.isArray(existing)
+    ? [...existing, ...search.providers.filter(p => !existing.some(e => e.type === p.type)).map(p => ({ ...p, enabled: false }))]
+    : clone(search.providers)
   return {
     $schemaVersion: loaded.$schemaVersion ?? DEFAULT_WEB_TOOLS.$schemaVersion,
+    proxyUrl: loaded.proxyUrl?.trim() ?? '',
     search: {
-      providers: loaded.search?.providers ?? clone(DEFAULT_WEB_TOOLS.search.providers),
-      parallel: loaded.search?.parallel ?? DEFAULT_WEB_TOOLS.search.parallel,
-      maxResults: loaded.search?.maxResults ?? DEFAULT_WEB_TOOLS.search.maxResults,
+      providers,
+      parallel: loaded.search?.parallel ?? search.parallel,
+      maxResults: Math.min(25, integer(loaded.search?.maxResults, search.maxResults)),
+      timeoutMs: integer(loaded.search?.timeoutMs, search.timeoutMs),
+      cacheTtlSec: integer(loaded.search?.cacheTtlSec, search.cacheTtlSec, 0),
+      maxOutputChars: integer(loaded.search?.maxOutputChars, search.maxOutputChars),
+      maxSnippetChars: integer(loaded.search?.maxSnippetChars, search.maxSnippetChars),
+      fallbackToDdg: loaded.search?.fallbackToDdg === true,
     },
     fetch: {
-      provider: loaded.fetch?.provider ?? DEFAULT_WEB_TOOLS.fetch.provider,
+      provider: loaded.fetch?.provider ?? fetch.provider,
+      timeoutMs: integer(loaded.fetch?.timeoutMs, fetch.timeoutMs),
+      maxOutputChars: integer(loaded.fetch?.maxOutputChars, fetch.maxOutputChars),
       ...(loaded.fetch?.jina ? { jina: loaded.fetch.jina } : {}),
       ...(loaded.fetch?.firecrawl ? { firecrawl: loaded.fetch.firecrawl } : {}),
     },
@@ -35,20 +58,18 @@ function withFallback(loaded: Partial<WebToolsConfig> | null): WebToolsConfig {
 export function loadWebTools(): WebToolsConfig {
   if (cache)
     return cache
-  const loaded = readJsonOrNull<Partial<WebToolsConfig>>(getWebToolsFilePath())
-  cache = withFallback(loaded)
+  cache = normalizeWebTools(readJsonOrNull<StoredWebTools>(getWebToolsFilePath()))
   return cache
 }
 
 export function updateWebTools(updater: (draft: WebToolsConfig) => void): Promise<WebToolsConfig> {
   return withSerial('web-tools', async () => {
     const path = getWebToolsFilePath()
-    const existing = readJsonOrNull<Partial<WebToolsConfig>>(path)
-    cache = withFallback(existing)
-    const draft = clone(cache)
+    const draft = normalizeWebTools(readJsonOrNull<StoredWebTools>(path))
     updater(draft)
-    writeJsonAtomic(path, draft)
-    cache = draft
+    const next = normalizeWebTools(draft)
+    writeJsonAtomic(path, next)
+    cache = next
     logger.info({ searchProviders: draft.search.providers.length, fetchProvider: draft.fetch.provider }, '[CFG] web-tools updated')
     notifyChange()
     return clone(cache)
@@ -92,11 +113,15 @@ export function startWebToolsWatcher(): void {
   if (watching)
     return
   const path = getWebToolsFilePath()
-  if (!existsSync(path))
-    return
+  // watchFile also observes creation after activation on older installations.
   watchFile(path, { interval: 2000, persistent: false }, () => {
-    const loaded = readJsonOrNull<Partial<WebToolsConfig>>(path)
-    cache = withFallback(loaded)
+    const loaded = readJsonOrNull<StoredWebTools>(path)
+    if (!loaded && existsSync(path))
+      return // Keep the last valid settings during a partial write.
+    const next = normalizeWebTools(loaded)
+    if (JSON.stringify(cache) === JSON.stringify(next))
+      return
+    cache = next
     logger.info('[CFG] web-tools reloaded from disk')
     notifyChange()
   })

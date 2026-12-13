@@ -567,8 +567,8 @@ async function* runToolCallInner(params: Parameters<typeof runToolCall>[0]): Asy
         let rawToolResult: ToolResultEnvelope
         if (approved) {
             try {
-                const refs = yield* waitForPromiseWithHeartbeat(performWebSearch(String(sanitizedInput.searchTerm || sanitizedInput.search_term || '')))
-                rawToolResult = { result: { case: 'success', value: { references: refs } } }
+                const result = yield* waitForPromiseWithHeartbeat(performWebSearch(sanitizedInput))
+                rawToolResult = { result: { case: 'success', value: { ...result } } }
             }
             catch (e) {
                 rawToolResult = { result: { case: 'error', value: { error: e instanceof Error ? e.message : 'web search failed' } } }

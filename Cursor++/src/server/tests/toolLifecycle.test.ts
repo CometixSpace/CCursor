@@ -1,7 +1,9 @@
 import type { AgentServerMessage } from '../gen/agent_v1_pb'
 import type { LLMMessage, LLMToolResultBlock } from '../handlers/llm/types'
 import { toJsonString } from '@bufbuild/protobuf'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import * as webConfig from '../config/searchConfigStore'
+import { DEFAULT_WEB_TOOLS } from '../data/defaults'
 import { AgentServerMessageSchema } from '../gen/agent_v1_pb'
 import { finalizeExecTool } from '../handlers/agent/execRuntime'
 import { finalizeInteractionTool } from '../handlers/agent/interactionRuntime'
@@ -1055,4 +1057,123 @@ it('runToolCall passes the schema-declared working_directory through to shell ar
   if (exec.done || exec.value.message.case !== 'execServerMessage')
     throw new Error('expected execServerMessage')
   expect((exec.value.message.value.message.value as Record<string, unknown>).workingDirectory).toBe('frontend')
+})
+
+it('keeps rich search metadata in the model digest and sends only references to Cursor', ({ onTestFinished }) => {
+  const roundContext = createTestRoundContext(anthropicStateStrategy)
+  const config = vi.spyOn(webConfig, 'getSearchConfig').mockReturnValue(DEFAULT_WEB_TOOLS.search)
+  onTestFinished(() => config.mockRestore())
+  const references = Array.from({ length: 25 }, (_, i) => ({
+    title: `Title ${i + 1}`,
+    url: `https://example.org/${i + 1}`,
+    chunk: `Excerpt ${i + 1} ${'x'.repeat(2000)}`,
+    sources: ['exa', 'tavily'],
+    publishedDate: '2030-05-01',
+    query: 'sample',
+    score: 0.7,
+  }))
+  const finalized = finalizeToolCall({
+    roundContext,
+    messages: [],
+    cursorToolType: 'webSearchToolCall',
+    toolName: 'WebSearch',
+    callId: 'search',
+    startedArgs: { searchTerm: 'sample', toolCallId: 'search' },
+    rawToolResult: {
+      result: {
+        case: 'success',
+        value: { references, providers: ['exa', 'tavily', 'brave'], answer: 'Short answer', warnings: ['brave: HTTP 503'] },
+      },
+    },
+    input: { search_term: 'sample' },
+    modelCallId: 'model',
+  })
+  const text = finalized.resultText
+  expect(roundContext.pendingToolResults[0].content).toBe(text)
+  expect(text.length).toBeGreaterThan(12000)
+  expect(text.length).toBeLessThanOrEqual(28000)
+  expect(text).toContain('Query: sample')
+  expect(text).toContain('Results: 25 | Providers: exa, tavily, brave')
+  expect(text).toContain('Warning: brave: HTTP 503')
+  expect(text).toContain('### Answer\nShort answer')
+  expect(text).toContain('[1] Title 1\nhttps://example.org/1\nSources: exa, tavily | Date: 2030-05-01')
+  expect(text).toContain('[25] Title 25')
+  expect(text).toContain('Excerpt 25')
+  const lengths = [...text.matchAll(/Excerpt \d+ (x+)/g)].map(match => match[1].length)
+  expect(lengths).toHaveLength(25)
+  expect(Math.max(...lengths) - Math.min(...lengths)).toBeLessThan(5)
+  expect(finalized.toolResult.result.value).toEqual({
+    references: references.map(({ title, url, chunk }) => ({ title, url, chunk })),
+  })
+  const frame = toJsonString(AgentServerMessageSchema, finalized.frame)
+  expect(frame).toContain('https://example.org/25')
+  expect(frame).not.toMatch(/publishedDate|sources|answer|warnings|providers|score/)
+})
+
+it('passes multi-query input through the runtime and respects configured snippet and digest budgets', async ({ onTestFinished }) => {
+  const settings = webConfig.normalizeWebTools({
+    search: {
+      providers: [{ type: 'jina', id: 'jina', enabled: true }],
+      maxOutputChars: 400,
+      maxSnippetChars: 12,
+    },
+  })
+  vi.spyOn(webConfig, 'getWebTools').mockReturnValue(settings)
+  vi.spyOn(webConfig, 'getSearchConfig').mockReturnValue(settings.search)
+  const network = vi.fn<typeof fetch>().mockImplementation(async (_, init) => {
+    const query = JSON.parse(String(init?.body)).q
+    return Response.json({ data: [{ title: query, url: `https://example.org/${query}`, content: 'a'.repeat(3000) }] })
+  })
+  vi.stubGlobal('fetch', network)
+  onTestFinished(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+  const roundContext = createTestRoundContext(anthropicStateStrategy)
+  const frames: AgentServerMessage[] = []
+  for await (const frame of runToolCall({
+    toolCall: { callId: 'multi', name: 'WebSearch', input: { queries: ['one', 'two'], max_results: 2 } },
+    availableMcpTools: [],
+    conversationId: 'web-tools',
+    currentModelId: 'claude-sonnet-4',
+    round: 0,
+    session: null,
+    roundContext,
+    messages: [],
+    allocateExecMessageId: () => 1,
+    allocateInteractionId: () => 1,
+  })) frames.push(frame)
+  expect(network).toHaveBeenCalledTimes(2)
+  expect(toJsonString(AgentServerMessageSchema, frames[0])).toContain('one | two')
+  const text = roundContext.pendingToolResults[0].content
+  expect(text).toContain('[1] one')
+  expect(text).toContain('[2] two')
+  expect(text).toContain(`${'a'.repeat(11)}…`)
+  expect(text).not.toContain('a'.repeat(12))
+  expect(text.length).toBeLessThanOrEqual(400)
+})
+
+it('renders unescaped Markdown past 12K and truncates only the model copy at the fetch budget', ({ onTestFinished }) => {
+  const roundContext = createTestRoundContext(anthropicStateStrategy)
+  const config = vi.spyOn(webConfig, 'getFetchConfig').mockReturnValue({ ...DEFAULT_WEB_TOOLS.fetch, maxOutputChars: 16000 })
+  onTestFinished(() => config.mockRestore())
+  const url = 'https://example.org/article'
+  const markdown = `# "Heading"\n\n${'x'.repeat(13000)}\n\nPast twelve thousand\n${'z'.repeat(20000)}`
+  const finalized = finalizeToolCall({
+    roundContext,
+    messages: [],
+    cursorToolType: 'webFetchToolCall',
+    toolName: 'WebFetch',
+    callId: 'fetch',
+    startedArgs: { url, toolCallId: 'fetch' },
+    rawToolResult: { result: { case: 'success', value: { url, markdown, outputLocation: { path: 'extra' } } } },
+    input: { url },
+    modelCallId: 'model',
+  })
+  expect(finalized.resultText).toContain(`URL: ${url}\n\n# "Heading"\n\n`)
+  expect(finalized.resultText).toContain('Past twelve thousand')
+  expect(finalized.resultText).toHaveLength(16000)
+  expect(finalized.resultText.endsWith('…')).toBe(true)
+  expect(finalized.toolResult.result.value).toEqual({ url, markdown })
+  expect(toJsonString(AgentServerMessageSchema, finalized.frame)).toContain('z'.repeat(20000))
 })

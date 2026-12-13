@@ -5,6 +5,20 @@
  * Alpine 响应式代理自动追踪 mutation → DOM 更新, 无需手动 render() / rebind。
  */
 import type { Alpine as AlpineType } from 'alpinejs'
+import type { FetchProviderType, SearchProviderEntry, SearchProviderOptions, SearchProviderType, WebToolsConfig } from '../../server/data/defaults'
+import type { SearchTestResult } from '../../server/handlers/agent/web'
+
+const SEARCH_PROVIDERS: Record<SearchProviderType, { name: string, hint: string }> = {
+  duckduckgo: { name: 'DuckDuckGo', hint: 'No API key needed' },
+  exa: { name: 'Exa', hint: 'Semantic search and highlights' },
+  tavily: { name: 'Tavily', hint: 'Search and synthesized answers' },
+  brave: { name: 'Brave Search', hint: 'Independent web index' },
+  jina: { name: 'Jina', hint: 'Optional full page content' },
+  firecrawl: { name: 'Firecrawl', hint: 'Hosted or self-hosted search' },
+  serper: { name: 'Serper', hint: 'Google Search and News' },
+  bocha: { name: 'Bocha', hint: 'Web search with summaries' },
+  searxng: { name: 'SearXNG', hint: 'Self-hosted metasearch' },
+}
 
 declare function acquireVsCodeApi(): { postMessage: (msg: any) => void, getState: () => any, setState: (s: any) => void }
 
@@ -84,49 +98,60 @@ export function initApp(Alpine: AlpineType) {
     // ── Web Tools Config ──
     webToolsOpen: false,
     webToolsTab: 'search' as 'search' | 'fetch',
-    webTools: null as any,
+    webTools: null as WebToolsConfig | null,
+    webToolsSaving: false,
+    searchProviders: SEARCH_PROVIDERS,
+    searchTestQuery: 'Cursor IDE',
+    searchTestPending: false,
+    searchTestId: 0,
+    searchTest: null as SearchTestResult | null,
+    searchTestError: '',
 
-    isSearchProviderEnabled(type: string): boolean {
-      return this.webTools?.search?.providers?.find((p: any) => p.type === type)?.enabled ?? false
-    },
-    getSearchProviderKey(type: string): string {
-      return this.webTools?.search?.providers?.find((p: any) => p.type === type)?.apiKey ?? ''
-    },
-    toggleSearchProvider(type: string, enabled: boolean) {
-      if (!this.webTools?.search)
+    openWebTools() {
+      if (!this.state?.webTools)
         return
-      const p = this.webTools.search.providers.find((x: any) => x.type === type)
-      if (p)
-        p.enabled = enabled
+      this.webTools = clone(this.state.webTools)
+      this.resetSearchTest()
+      this.webToolsOpen = true
     },
-    setSearchProviderKey(type: string, key: string) {
-      if (!this.webTools?.search)
+    moveSearchProvider(index: number, offset: number) {
+      const providers: SearchProviderEntry[] = this.webTools.search.providers
+      const target = index + offset
+      if (target < 0 || target >= providers.length)
         return
-      const p = this.webTools.search.providers.find((x: any) => x.type === type)
-      if (p)
-        p.apiKey = key
+      providers.splice(target, 0, ...providers.splice(index, 1))
+      this.resetSearchTest()
     },
-    setSearchOption(key: string, value: any) {
-      if (this.webTools?.search)
-        (this.webTools.search as any)[key] = value
+    setProviderOption<K extends keyof SearchProviderOptions>(provider: SearchProviderEntry, key: K, value: SearchProviderOptions[K]) {
+      provider.options ??= {}
+      if (value === '')
+        delete provider.options[key]
+      else
+        provider.options[key] = value
     },
-    setFetchProvider(provider: string) {
-      if (this.webTools)
-        this.webTools.fetch.provider = provider
+    setFetchKey(provider: Exclude<FetchProviderType, 'builtin'>, key: 'apiKey' | 'baseUrl', value: string) {
+      const config: WebToolsConfig['fetch'] = this.webTools.fetch
+      config[provider] = { apiKey: '', ...config[provider], [key]: value }
     },
-    setFetchKey(provider: string, key: string, value: string) {
-      if (!this.webTools)
+    resetSearchTest() {
+      this.searchTestId++
+      this.searchTestPending = false
+      this.searchTest = null
+      this.searchTestError = ''
+    },
+    testWebSearch() {
+      const query = this.searchTestQuery.trim()
+      if (!query || this.searchTestPending)
         return
-      if (!this.webTools.fetch[provider])
-        this.webTools.fetch[provider] = {}
-      this.webTools.fetch[provider][key] = value
+      this.resetSearchTest()
+      this.searchTestPending = true
+      this.post('testWebSearch', { query, requestId: this.searchTestId, config: clone(this.webTools) })
     },
     saveWebTools() {
-      if (!this.webTools)
+      if (!this.webTools || this.webToolsSaving)
         return
-      this.post('saveWebTools', { config: JSON.parse(JSON.stringify(this.webTools)) })
-      this.webToolsOpen = false
-      this.toast('Web tools config saved', 'info')
+      this.webToolsSaving = true
+      this.post('saveWebTools', { config: clone(this.webTools) })
     },
 
     // ── Toast ──
@@ -834,21 +859,40 @@ export function initApp(Alpine: AlpineType) {
     const s = Alpine.store('app') as any
 
     if (msg?.type === 'state') {
+      if (s.webToolsOpen && msg.state?.webTools && !s.webToolsSaving) {
+        const previous = stableStringify(s.state.webTools)
+        if (previous !== stableStringify(msg.state.webTools) && previous === stableStringify(s.webTools)) {
+          s.webTools = clone(msg.state.webTools)
+          s.resetSearchTest()
+        }
+      }
       s.state = msg.state
-      if (msg.state?.webTools)
-        s.webTools = clone(msg.state.webTools)
       for (const pid of Object.keys(s.drafts)) {
         const base = (s.state?.providers || []).find((p: any) => p.id === pid)
         if (base && providersEqual(base, s.drafts[pid]))
           delete s.drafts[pid]
       }
     }
-    else if (msg?.type === 'saveProvidersResult') {
-      if (msg.state) {
-        s.state = msg.state
-        if (msg.state?.webTools)
-          s.webTools = clone(msg.state.webTools)
+    else if (msg?.type === 'testWebSearchResult') {
+      if (msg.requestId !== s.searchTestId)
+        return
+      s.searchTestPending = false
+      s.searchTest = msg.result ?? null
+      s.searchTestError = msg.error ?? ''
+    }
+    else if (msg?.type === 'saveWebToolsResult') {
+      s.webToolsSaving = false
+      if (msg.error) {
+        s.toast(`Save web tools failed: ${msg.error}`, 'error', 6000)
       }
+      else {
+        s.webToolsOpen = false
+        s.toast('Web tools saved.')
+      }
+    }
+    else if (msg?.type === 'saveProvidersResult') {
+      if (msg.state)
+        s.state = msg.state
       const requestId = msg.requestId as string
       const pending = requestId ? s.saveSnapshots[requestId] : null
       const targetIds = pending?.targetIds || msg.targetIds || []

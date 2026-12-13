@@ -481,7 +481,7 @@ export function encodeGeminiTools(tools: LLMTool[] | undefined): Tool[] | undefi
   return [{ functionDeclarations: tools.map(t => ({
     name: t.name,
     description: t.description,
-    parameters: normalizeToolSchema(t.inputSchema),
+    parameters: t.inputSchema?.type === 'OBJECT' ? t.inputSchema : normalizeToolSchema(t.inputSchema),
   })) }]
 }
 

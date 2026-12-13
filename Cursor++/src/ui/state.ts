@@ -4,7 +4,7 @@
  * 所有 UI（状态栏、侧边栏面板）从此处读取状态。
  * 状态变化时通过 EventEmitter 通知所有消费方。
  */
-import type { ByokMode, ProviderEntry } from '../server/data/defaults'
+import type { ByokMode, ProviderEntry, WebToolsConfig } from '../server/data/defaults'
 import * as net from 'node:net'
 import * as vscode from 'vscode'
 import { version as EXTENSION_VERSION } from '../../package.json'
@@ -12,8 +12,8 @@ import { isServerRunning } from '../server'
 import { getServerConfig } from '../server/config'
 import { loadProviders } from '../server/config/providersStore'
 import { getByokMode } from '../server/config/routesStore'
-
 import { getWebTools } from '../server/config/searchConfigStore'
+import { DEFAULT_WEB_TOOLS } from '../server/data/defaults'
 
 export type ServerState = 'local' | 'remote' | 'offline'
 
@@ -27,7 +27,7 @@ export interface AppState {
   port: number
   byokMode: ByokMode
   providers: ProviderEntry[]
-  webTools: import('../server/data/defaults').WebToolsConfig
+  webTools: WebToolsConfig
   version: string
   fileLogEnabled: boolean
   logFilePath: string
@@ -45,7 +45,7 @@ let current: AppState = {
   byokMode: 1,
   version: EXTENSION_VERSION,
   providers: [],
-  webTools: { $schemaVersion: 1, search: { providers: [], parallel: false, maxResults: 5 }, fetch: { provider: 'builtin' } },
+  webTools: DEFAULT_WEB_TOOLS,
   fileLogEnabled: false,
   logFilePath: '',
 }
@@ -58,6 +58,11 @@ export function setFileLogState(enabled: boolean, path: string): void {
 
 export function getState(): AppState {
   return current
+}
+
+export function refreshWebToolsState(): void {
+  current = { ...current, webTools: getWebTools() }
+  emitter.fire(current)
 }
 
 export function isPortReachable(host: string, port: number): Promise<boolean> {

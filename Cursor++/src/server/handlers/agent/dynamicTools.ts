@@ -42,6 +42,8 @@ const FINAL_PROFILE_STATIC_TOOLS = new Set([
     'Grep',
     'Read',
     'Shell',
+    'WebSearch',
+    'WebFetch',
     'Write',
     'updateCurrentStep',
     // discovery/invocation meta tools 永远静态，防止形成递归发现。

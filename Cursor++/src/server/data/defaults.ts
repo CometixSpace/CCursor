@@ -288,35 +288,57 @@ export const MANAGED_SKILLS_FILE_NAME = 'managed-skills.json'
 
 // ── Web Tools (Search + Fetch) ──
 
-export type SearchProviderType = 'duckduckgo' | 'exa' | 'tavily' | 'brave' | 'jina' | 'firecrawl'
+export type SearchProviderType = 'duckduckgo' | 'exa' | 'tavily' | 'brave' | 'jina' | 'firecrawl' | 'serper' | 'bocha' | 'searxng'
+
+export interface SearchProviderOptions {
+  exaType?: 'auto' | 'fast' | 'neural' | 'keyword' | 'deep'
+  exaLivecrawl?: 'never' | 'fallback' | 'preferred' | 'always'
+  tavilyDepth?: 'basic' | 'advanced'
+  tavilyIncludeAnswer?: boolean
+  jinaFullContent?: boolean
+  serperGl?: string
+  serperHl?: string
+  searxngEngines?: string | string[]
+}
 
 export interface SearchProviderEntry {
   id: string
   type: SearchProviderType
   enabled: boolean
   apiKey?: string
+  baseUrl?: string
+  options?: SearchProviderOptions
 }
 
 export type FetchProviderType = 'builtin' | 'jina' | 'firecrawl'
 
 export interface FetchProviderConfig {
   provider: FetchProviderType
+  timeoutMs: number
+  maxOutputChars: number
   jina?: { apiKey: string }
   firecrawl?: { apiKey: string, baseUrl?: string }
 }
 
 export interface WebToolsConfig {
   $schemaVersion: number
+  proxyUrl?: string
   search: {
     providers: SearchProviderEntry[]
     parallel: boolean
     maxResults: number
+    timeoutMs: number
+    cacheTtlSec: number
+    maxOutputChars: number
+    maxSnippetChars: number
+    fallbackToDdg: boolean
   }
   fetch: FetchProviderConfig
 }
 
 export const DEFAULT_WEB_TOOLS: WebToolsConfig = {
   $schemaVersion: 1,
+  proxyUrl: '',
   search: {
     providers: [
       { id: 'default-ddg', type: 'duckduckgo', enabled: true },
@@ -325,11 +347,21 @@ export const DEFAULT_WEB_TOOLS: WebToolsConfig = {
       { id: 'default-brave', type: 'brave', enabled: false },
       { id: 'default-jina', type: 'jina', enabled: false },
       { id: 'default-firecrawl', type: 'firecrawl', enabled: false },
+      { id: 'default-serper', type: 'serper', enabled: false },
+      { id: 'default-bocha', type: 'bocha', enabled: false },
+      { id: 'default-searxng', type: 'searxng', enabled: false },
     ],
     parallel: false,
     maxResults: 10,
+    timeoutMs: 15_000,
+    cacheTtlSec: 300,
+    maxOutputChars: 28_000,
+    maxSnippetChars: 1500,
+    fallbackToDdg: false,
   },
   fetch: {
     provider: 'builtin',
+    timeoutMs: 30_000,
+    maxOutputChars: 32_000,
   },
 }

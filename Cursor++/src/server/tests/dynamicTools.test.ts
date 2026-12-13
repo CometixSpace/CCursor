@@ -424,6 +424,8 @@ describe('内置工具 final profile 分区', () => {
       'Glob',
       'Edit',
       'Write',
+      'WebSearch',
+      'WebFetch',
       'AskQuestion',
       'GetDynamicTools',
       'CallDynamicTool',
@@ -452,6 +454,9 @@ describe('内置工具 final profile 分区', () => {
       tool('TodoWrite'),
       tool('Task'),
       tool('WebSearch'),
+      tool('WebFetch'),
+      tool('SwitchMode'),
+      tool('Delete'),
     ], true)
     expect(result.staticTools.map(item => item.name)).toEqual([
       'Read',
@@ -460,12 +465,15 @@ describe('内置工具 final profile 分区', () => {
       'GetDynamicTools',
       'CallDynamicTool',
       'ListMcpResources',
+      'WebSearch',
+      'WebFetch',
     ])
     expect(result.dynamicTools.map(item => item.tool)).toEqual([
+      'Delete',
       'FetchMcpResource',
+      'SwitchMode',
       'Task',
       'TodoWrite',
-      'WebSearch',
     ])
     expect(result.dynamicTools[0].inputSchema).toEqual({ type: 'object', properties: {} })
     expect(result.dynamicTools.find(item => item.tool === 'TodoWrite')?.conciseStaticContext)
