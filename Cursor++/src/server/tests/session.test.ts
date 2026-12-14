@@ -1,11 +1,25 @@
+import { create, toBinary } from '@bufbuild/protobuf'
+import { createClient, createRouterTransport } from '@connectrpc/connect'
 import { expect, it } from 'vitest'
-import { createEphemeralSession, pushSessionMessage, waitForInteractionResponse } from '../handlers/agent/session'
+import { AgentClientMessageSchema } from '../gen/agent_v1_pb'
+import { BidiAppendRequestSchema, BidiService } from '../gen/aiserver_v1_pb'
+import { BidiRequestIdSchema } from '../gen/aiserver_v1_shared_pb'
+import {
+  appendMessage,
+  closeSession,
+  createEphemeralSession,
+  getOrCreateSession,
+  pushSessionMessage,
+  waitForInteractionResponse,
+  waitForMessage,
+} from '../handlers/agent/session'
 import {
   AgentRunAbortedError,
   waitForExecClientMessageWithHeartbeat,
   waitForExecStreamCloseWithHeartbeat,
   waitForPromiseWithHeartbeat,
 } from '../handlers/agent/wait'
+import registerBidiService from '../services/core/BidiService'
 
 it('waitForInteractionResponse resolves when interaction response is pushed into session', async () => {
   const session = createEphemeralSession('bidi-test')
@@ -161,5 +175,68 @@ it('waitForExecClientMessageWithHeartbeat throws AgentRunAbortedError on execCli
     expect(error).toBeInstanceOf(AgentRunAbortedError)
     expect((error as AgentRunAbortedError).execMessageId).toBe(14)
     expect((error as Error).message).toMatch(/signal is aborted without reason/)
+  }
+})
+
+it('appendMessage decodes both hex string (data) and raw Uint8Array (dataBinary)', async () => {
+  const clientMsg = create(AgentClientMessageSchema, {
+    message: {
+      case: 'clientHeartbeat',
+      value: {},
+    },
+  })
+  const rawBytes = toBinary(AgentClientMessageSchema, clientMsg)
+  const hexPayload = Buffer.from(rawBytes).toString('hex')
+
+  const reqHex = 'bidi-append-hex-test'
+  const reqBin = 'bidi-append-bin-test'
+  try {
+    const sessionHex = getOrCreateSession(reqHex)
+    appendMessage(reqHex, hexPayload)
+    const msgHex = await waitForMessage(sessionHex, 200)
+    expect(msgHex).toBeTruthy()
+    expect('clientHeartbeat' in (msgHex ?? {})).toBe(true)
+
+    const sessionBin = getOrCreateSession(reqBin)
+    appendMessage(reqBin, rawBytes)
+    const msgBin = await waitForMessage(sessionBin, 200)
+    expect(msgBin).toBeTruthy()
+    expect('clientHeartbeat' in (msgBin ?? {})).toBe(true)
+  }
+  finally {
+    closeSession(reqHex)
+    closeSession(reqBin)
+  }
+})
+
+it('bidiAppend via BidiService accepts Cursor 3.29+ dataBinary payloads over ConnectRPC', async () => {
+  const transport = createRouterTransport((router) => {
+    registerBidiService(router)
+  })
+  const client = createClient(BidiService, transport)
+  const requestId = 'bidi-service-databinary-test'
+  const clientMsg = create(AgentClientMessageSchema, {
+    message: {
+      case: 'clientHeartbeat',
+      value: {},
+    },
+  })
+  const rawBytes = toBinary(AgentClientMessageSchema, clientMsg)
+
+  try {
+    const session = getOrCreateSession(requestId)
+    await client.bidiAppend(create(BidiAppendRequestSchema, {
+      requestId: create(BidiRequestIdSchema, { requestId }),
+      appendSeqno: 0n,
+      data: '',
+      dataBinary: rawBytes,
+    }))
+
+    const msg = await waitForMessage(session, 500)
+    expect(msg).toBeTruthy()
+    expect('clientHeartbeat' in (msg ?? {})).toBe(true)
+  }
+  finally {
+    closeSession(requestId)
   }
 })

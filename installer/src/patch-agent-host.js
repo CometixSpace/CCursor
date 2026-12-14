@@ -26,6 +26,7 @@ import {
 export { disableAgentWebSocket, hasAgentWebSocketStack, isAgentWebSocketDisabled };
 const TAG = 'agent-host';
 export const AGENT_HOST_ROUTER_MARKER = '__byokAgentHostUrlRewrite';
+export const AGENT_HOST_DAEMON_ROUTER_MARKER = '__byokAgentHostDaemonUrlRewrite';
 // Backward-compatible export names; new injections use topology-neutral markers.
 export const AGENT_HOST_WS_GATE_MARKER = AGENT_WS_GATE_MARKER;
 export const AGENT_HOST_WS_ORIGINS_MARKER = AGENT_WS_ORIGINS_MARKER;
@@ -42,18 +43,42 @@ const NETWORK_FINGERPRINTS = [
   'AiConnectTransportHandler',
   'HTTP/1.1 transport created with network settings',
 ];
+const DAEMON_NETWORK_FINGERPRINTS = [
+  'agent.v1.AgentService',
+  'RunSSE',
+  'BidiAppend',
+  'HTTP/1.1 transport created with network settings',
+];
 
 function parseBundle(source, label) {
   try {
-    return acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' });
+    return acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
   }
   catch (error) {
     throw new Error(`${label} JavaScript parse failed: ${error.message}`);
   }
 }
 
+function prependAfterShebang(source, prefix) {
+  if (source.startsWith('#!')) {
+    const nl = source.indexOf('\n');
+    if (nl !== -1) return source.slice(0, nl + 1) + prefix + source.slice(nl + 1);
+  }
+  return prefix + source;
+}
+
 function agentHostDist(paths) {
   return paths.agentHostDist || dirname(paths.agentHostMain);
+}
+
+function agentHostDaemonBin(paths) {
+  return paths.agentHostDaemonBin || join(agentHostDist(paths), 'agent-host-daemon', 'dist', 'bin', 'daemon.cjs');
+}
+
+export function hasAgentHostDaemon(paths) {
+  if (!hasAgentHost(paths)) return false;
+  const bin = agentHostDaemonBin(paths);
+  return Boolean(bin && existsSync(bin));
 }
 
 export function hasAgentHost(paths) {
@@ -80,6 +105,10 @@ export function isAgentHostNetworkSource(source) {
   return NETWORK_FINGERPRINTS.every(fingerprint => source.includes(fingerprint));
 }
 
+export function isAgentHostDaemonNetworkSource(source) {
+  return DAEMON_NETWORK_FINGERPRINTS.every(fingerprint => source.includes(fingerprint));
+}
+
 function listDistJavaScript(paths) {
   const dist = agentHostDist(paths);
   if (!existsSync(dist)) return [];
@@ -101,6 +130,13 @@ function buildAgentHostRouter() {
   return buildNodeHttp11RouterPayload({
     guardMarker: AGENT_HOST_ROUTER_MARKER,
     processLabel: 'agent-host',
+  });
+}
+
+function buildAgentHostDaemonRouter() {
+  return buildNodeHttp11RouterPayload({
+    guardMarker: AGENT_HOST_DAEMON_ROUTER_MARKER,
+    processLabel: 'agent-host-daemon',
   });
 }
 
@@ -157,11 +193,59 @@ function prepareAgentHostPatch(paths, log) {
     }
   }
 
+  // 独立守护进程 (Cursor 3.26+): agent-host-daemon/dist/bin/daemon.cjs
+  const daemonPresent = hasAgentHostDaemon(paths);
+  let daemonWebsocket = false;
+  let daemonTurnRoute = false;
+  if (daemonPresent) {
+    const daemonBin = agentHostDaemonBin(paths);
+    const originalDaemon = readFileSync(daemonBin, 'utf-8');
+    if (!isAgentHostDaemonNetworkSource(originalDaemon)) {
+      throw new Error('Agent Host daemon (daemon.cjs) network fingerprint mismatch');
+    }
+    originalByFile.set(daemonBin, originalDaemon);
+
+    let daemon = stripLegacyRouterPayload(originalDaemon);
+    if (!isNodeHttp11RouterPatched(daemon, AGENT_HOST_DAEMON_ROUTER_MARKER)) {
+      daemon = prependAfterShebang(daemon, buildAgentHostDaemonRouter());
+      log?.('  Agent Host daemon (daemon.cjs) HTTP/1.1 whitelist router injected');
+    }
+
+    if (hasAgentWebSocketStack(daemon)) {
+      daemonWebsocket = true;
+      const disabled = disableAgentWebSocket(daemon, basename(daemonBin));
+      daemon = disabled.source;
+      if (disabled.changed) log?.('  Agent WebSocket disabled in Agent Host daemon: daemon.cjs');
+    }
+
+    assertTurnRouteShape([{ file: daemonBin, source: daemon }]);
+    if (mayContainTurnRoute(daemon)) {
+      const guarded = guardTurnRoute(daemon, basename(daemonBin));
+      if (guarded.changed || guarded.guarded) daemonTurnRoute = true;
+      if (guarded.changed) {
+        daemon = guarded.source;
+        log?.('  Agent Host daemon turn route guarded (BYOK → connect): daemon.cjs');
+      }
+    }
+
+    patchedByFile.set(daemonBin, daemon);
+  }
+
   for (const [file, source] of patchedByFile) {
     if (source !== originalByFile.get(file)) parseBundle(source, basename(file));
   }
 
-  return { originalByFile, patchedByFile, networkTargets, websocketTargets, turnRouteRequired, turnRouteTargets };
+  return {
+    originalByFile,
+    patchedByFile,
+    networkTargets,
+    websocketTargets,
+    turnRouteRequired,
+    turnRouteTargets,
+    daemonPresent,
+    daemonWebsocket,
+    daemonTurnRoute,
+  };
 }
 
 export function patchAgentHost(paths, log) {
@@ -187,7 +271,8 @@ export function patchAgentHost(paths, log) {
   }
 
   updateChecksums(paths, modified, TAG, log);
-  log?.(`[agent-host] Done (${modified.length} file(s), ${prepared.networkTargets.length} network chunk(s), ${prepared.websocketTargets} WebSocket chunk(s))`);
+  const daemonNote = prepared.daemonPresent ? ', + daemon.cjs' : '';
+  log?.(`[agent-host] Done (${modified.length} file(s), ${prepared.networkTargets.length} network chunk(s), ${prepared.websocketTargets} WebSocket chunk(s)${daemonNote})`);
   return true;
 }
 
@@ -205,6 +290,12 @@ export function inspectAgentHostPatch(paths) {
       networkTargets: [],
       websocketTargets: [],
       websocketDisabled: true,
+      daemonPresent: false,
+      daemonRouter: true,
+      daemonWebsocketDisabled: true,
+      daemonTurnRoute: true,
+      daemonTurnRouteRequired: false,
+      daemonPatched: true,
       errors: [],
     };
   }
@@ -257,8 +348,57 @@ export function inspectAgentHostPatch(paths) {
     }
   }
 
+  const daemonPresent = hasAgentHostDaemon(paths);
+  let daemonRouter = true;
+  let daemonWebsocketDisabled = true;
+  let daemonTurnRouteRequired = false;
+  let daemonTurnRoute = true;
+  let daemonPatched = true;
+  if (daemonPresent) {
+    const daemonBin = agentHostDaemonBin(paths);
+    let daemonSource = '';
+    try { daemonSource = readFileSync(daemonBin, 'utf-8'); }
+    catch (error) { errors.push(error.message); }
+
+    const daemonValid = Boolean(daemonSource) && isAgentHostDaemonNetworkSource(daemonSource);
+    if (!daemonValid) errors.push('daemon network fingerprint mismatch');
+    daemonRouter = Boolean(daemonSource) && isNodeHttp11RouterPatched(daemonSource, AGENT_HOST_DAEMON_ROUTER_MARKER);
+
+    if (daemonSource) {
+      try {
+        if (hasAgentWebSocketStack(daemonSource)) {
+          daemonWebsocketDisabled = isAgentWebSocketDisabled(daemonSource, basename(daemonBin));
+        }
+      }
+      catch (error) {
+        daemonWebsocketDisabled = false;
+        errors.push(error.message);
+      }
+
+      try {
+        daemonTurnRouteRequired = assertTurnRouteShape([{ file: daemonBin, source: daemonSource }]).required;
+        if (mayContainTurnRoute(daemonSource) && !isTurnRouteGuarded(daemonSource, basename(daemonBin))) {
+          daemonTurnRoute = false;
+        }
+      }
+      catch (error) {
+        daemonTurnRoute = false;
+        errors.push(error.message);
+      }
+    }
+    else {
+      daemonWebsocketDisabled = false;
+      daemonTurnRoute = false;
+    }
+
+    if (daemonTurnRouteRequired && !daemonTurnRoute) {
+      errors.push('daemon turn route not guarded (managed-local eligible reachable under BYOK)');
+    }
+    daemonPatched = daemonValid && daemonRouter && daemonWebsocketDisabled && daemonTurnRoute;
+  }
+
   const fullyPatched = packageValid && entryValid && router && wait && turnRoute
-    && networkTargets.length > 0 && websocketDisabled && errors.length === 0;
+    && networkTargets.length > 0 && websocketDisabled && daemonPatched && errors.length === 0;
   return {
     present: true,
     required: true,
@@ -271,6 +411,12 @@ export function inspectAgentHostPatch(paths) {
     networkTargets,
     websocketTargets,
     websocketDisabled,
+    daemonPresent,
+    daemonRouter,
+    daemonWebsocketDisabled,
+    daemonTurnRoute,
+    daemonTurnRouteRequired,
+    daemonPatched,
     errors,
   };
 }
@@ -287,7 +433,8 @@ export function checkAgentHostPatch(paths, log) {
 
   const current = inspectAgentHostPatch(paths);
   if (current.fullyPatched) {
-    log?.(`  Already patched: entry + ${current.networkTargets.length} content-matched network chunk(s)`);
+    const daemonSummary = current.daemonPresent ? ' + daemon.cjs' : '';
+    log?.(`  Already patched: entry + ${current.networkTargets.length} content-matched network chunk(s)${daemonSummary}`);
     return true;
   }
 
@@ -299,6 +446,9 @@ export function checkAgentHostPatch(paths, log) {
     log?.(prepared.turnRouteRequired
       ? `  [OK] turn route guard target found in ${prepared.turnRouteTargets} file(s)`
       : '  [OK] turn router not present (pre-3.16.29, not required)');
+    if (prepared.daemonPresent) {
+      log?.('  [OK] Agent Host daemon (daemon.cjs) router/WS/turn-route targets verified');
+    }
     return true;
   }
   catch (error) {
@@ -311,13 +461,23 @@ export function checkAgentHostPatch(paths, log) {
 export function getAgentHostBackupTargets(paths) {
   const targets = new Set();
   if (paths.agentHostMain) targets.add(paths.agentHostMain);
-  const dist = agentHostDist(paths);
-  if (!existsSync(dist)) return [...targets];
+  const daemonBin = (paths.agentHostDaemonBin || paths.agentHostDist || paths.agentHostMain)
+    ? agentHostDaemonBin(paths)
+    : null;
+  if (daemonBin && existsSync(daemonBin)) targets.add(daemonBin);
+
   const marker = `.backup-byok-${TAG}-`;
-  for (const entry of readdirSync(dist, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const index = entry.name.indexOf(marker);
-    if (index > 0) targets.add(join(dist, entry.name.slice(0, index)));
+  const dirs = new Set();
+  if (paths.agentHostDist || paths.agentHostMain) dirs.add(agentHostDist(paths));
+  if (daemonBin) dirs.add(dirname(daemonBin));
+
+  for (const dir of dirs) {
+    if (!dir || !existsSync(dir)) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const index = entry.name.indexOf(marker);
+      if (index > 0) targets.add(join(dir, entry.name.slice(0, index)));
+    }
   }
   return [...targets].sort();
 }

@@ -46,6 +46,7 @@ export const BYOK_REDIRECT = [
   'aiserver.v1.AiService/AvailableModels',
   'agent.v1.AgentService/RunSSE',
   'agent.v1.AgentService/UploadConversationBlobs',
+  'agent.v1.AgentService/NotifyConversationClone',
   'aiserver.v1.BidiService/BidiAppend',
 
   // ── 本地摘要持久化(BYOK Agent 配套) ──
