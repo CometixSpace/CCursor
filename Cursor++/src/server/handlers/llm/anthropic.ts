@@ -186,22 +186,26 @@ export class AnthropicProvider implements LLMProvider {
         }
 
         const finalMessage = await stream.finalMessage();
+        const rawInput = finalMessage.usage.input_tokens ?? 0;
         const cacheRead = finalMessage.usage.cache_read_input_tokens ?? 0;
         const cacheWrite = finalMessage.usage.cache_creation_input_tokens ?? 0;
+        const totalInput = rawInput + cacheRead + cacheWrite;
+        const outputTokens = finalMessage.usage.output_tokens ?? 0;
         if (cacheRead || cacheWrite) {
             logger.info({
                 model: request.model,
                 cacheRead,
                 cacheWrite,
-                input: finalMessage.usage.input_tokens,
+                uncachedInput: rawInput,
+                totalInput,
             }, '[ANTHROPIC] prompt cache');
         }
         yield {
             type: 'done',
             stopReason: finalMessage.stop_reason ?? 'end_turn',
             usage: {
-                inputTokens: finalMessage.usage.input_tokens,
-                outputTokens: finalMessage.usage.output_tokens,
+                inputTokens: totalInput,
+                outputTokens,
                 cacheReadTokens: cacheRead || undefined,
                 cacheWriteTokens: cacheWrite || undefined,
             },

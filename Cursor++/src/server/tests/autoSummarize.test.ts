@@ -68,14 +68,22 @@ afterEach(async () => {
 // ─── shouldTriggerCompaction tests ───
 
 it('shouldTriggerCompaction returns false below threshold', () => {
-  expect(shouldTriggerCompaction(80000, 100000, 85)).toBe(false)
-  expect(shouldTriggerCompaction(84000, 100000, 85)).toBe(false)
+  // 200K model with 64K maxOutputTokens -> outputReserve capped at 20K, buffer=20K -> threshold=160K
+  expect(shouldTriggerCompaction(150000, 200000, 64000)).toBe(false)
+  expect(shouldTriggerCompaction(159999, 200000, 64000)).toBe(false)
 })
 
 it('shouldTriggerCompaction returns true at/above threshold', () => {
-  expect(shouldTriggerCompaction(85000, 100000, 85)).toBe(true)
-  expect(shouldTriggerCompaction(90000, 100000, 85)).toBe(true)
-  expect(shouldTriggerCompaction(100000, 100000, 85)).toBe(true)
+  expect(shouldTriggerCompaction(160000, 200000, 64000)).toBe(true)
+  expect(shouldTriggerCompaction(180000, 200000, 64000)).toBe(true)
+  expect(shouldTriggerCompaction(200000, 200000, 64000)).toBe(true)
+})
+
+it('shouldTriggerCompaction handles zero/small context windows safely', () => {
+  expect(getAutoCompactThreshold(0)).toBe(Number.POSITIVE_INFINITY)
+  expect(shouldTriggerCompaction(50000, 0)).toBe(false)
+  expect(getAutoCompactThreshold(32000, 8192)).toBeGreaterThanOrEqual(16000)
+  expect(getAutoCompactThreshold(64000, 8192)).toBeGreaterThanOrEqual(32000)
 })
 
 it('shouldTriggerCompaction default uses absolute buffer threshold', () => {
@@ -318,8 +326,8 @@ it('end-to-end: shouldTriggerCompaction integrates with token estimation', () =>
   expect(estimate > 0, `token estimate should be positive: ${estimate}`).toBeTruthy()
 
   // Test with tight limit to simulate pressure
-  const shouldCompact = shouldTriggerCompaction(estimate, contextLimit, 85)
-  if (estimate >= contextLimit * 0.85) {
-    expect(shouldCompact, 'should trigger compaction when over 85%').toBe(true)
+  const shouldCompact = shouldTriggerCompaction(estimate, contextLimit)
+  if (estimate >= getAutoCompactThreshold(contextLimit)) {
+    expect(shouldCompact, 'should trigger compaction when at or above threshold').toBe(true)
   }
 })
