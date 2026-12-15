@@ -99,6 +99,7 @@ function buildPaths(appRoot) {
     alwaysLocalMain: join(appRoot, 'extensions', 'cursor-always-local', 'dist', 'main.js'),
     agentHostDist: join(appRoot, 'extensions', 'cursor-agent-host', 'dist'),
     agentHostMain: join(appRoot, 'extensions', 'cursor-agent-host', 'dist', 'main.js'),
+    agentHostDaemonBin: join(appRoot, 'extensions', 'cursor-agent-host', 'dist', 'agent-host-daemon', 'dist', 'bin', 'daemon.cjs'),
     agentHostPackageJson: join(appRoot, 'extensions', 'cursor-agent-host', 'package.json'),
     alwaysLocalSingletonJs: join(appRoot, 'out', 'vs', 'code', 'electron-utility', 'alwaysLocalSingleton', 'alwaysLocalSingletonMain.js'),
     extensionHostJs: getExtensionHostPath(appRoot),

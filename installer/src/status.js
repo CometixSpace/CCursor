@@ -98,6 +98,22 @@ export async function status() {
     else {
       console.log(na('Agent Host WebSocket transport not present (3.13–3.15)'));
     }
+    if (agentHost.daemonPresent) {
+      if (agentHost.daemonPatched) {
+        console.log(ok('Agent Host daemon (daemon.cjs) router/WS/turn-route active'));
+      }
+      else {
+        const missing = [];
+        if (!agentHost.daemonRouter) missing.push('router');
+        if (!agentHost.daemonWebsocketDisabled) missing.push('WS');
+        if (!agentHost.daemonTurnRoute) missing.push('turn-route');
+        const detail = missing.length > 0 ? missing.join('/') : 'fingerprint';
+        console.log(fail(`Agent Host daemon (daemon.cjs) patch incomplete (missing: ${detail})`));
+      }
+    }
+    else {
+      console.log(na('Agent Host daemon (daemon.cjs) not present (pre-3.26)'));
+    }
   }
 
   // Sig bypass
