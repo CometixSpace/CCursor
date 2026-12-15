@@ -14,8 +14,9 @@ import { ContextTokenTracker } from './tokenCounter'
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy'
 import { extractPlainTextContent, flushMessageBlobs, hydrateHistoryEntries, rebuildConversationHistory, repairHistoryEntries, sendAndCacheBlob } from './historyManager'
 import { buildMessages, workspaceUris } from './protocol'
-import { checkpoint, editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summary, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
+import { checkpoint, editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
 import { buildSummaryUserMessage, SUMMARY_SYSTEM_PROMPT } from './summaryPrompt'
+import { resolveSummaryAnthropicBetas, resolveSummaryMaxOutputTokens, streamSummaryWithHeartbeat } from './summarizeRuntime'
 import { finalizeTaskResult, launchTaskTool, runToolCall, type TaskLaunchContext } from './toolRuntime'
 import { awaitExecResultAndClose, waitForPromiseWithHeartbeat } from './wait'
 import { restoreBlobMessageToLLMMessage } from './transcript'
@@ -27,8 +28,6 @@ import { isAgentRunAbortedError, throwIfSessionCancelled } from './wait'
 import { isSessionCancelled } from './session'
 import { makeProviderError, makeToolError } from '../errors'
 import { createRepairDiagnostics, hasRepairMutations, repairConversationHistory } from '../llm/transformMessages'
-
-const LEADING_DASH_RE = /^-\s*/
 
 const EDIT_TOOL_NAMES = new Set(['ApplyPatch', 'Edit', 'Write', 'EditNotebook'])
 
@@ -501,17 +500,18 @@ function flushPendingAssistantPrefix(params: {
  * 客户端通过 summaryStarted/summaryCompleted 消息被动响应。
  *
  * 流程：
- * 1. yield summaryStarted — 通知客户端开始 summarize
- * 2. 根据当前 allBlobIds 规划 compaction（planCompaction）
- * 3. 调用 LLM 生成摘要文本
+ * 1. 检查历史完整性并规划 compaction（planCompaction）
+ * 2. yield summaryStarted — 通知客户端开始 summarize
+ * 3. 调用 LLM 生成摘要文本（带心跳与取消检查；失败时不静默覆写原历史）
  * 4. 生成 compaction artifacts（summary blob + archive）
- * 5. 通过 kv 消息发送新 blob 到客户端
+ * 5. 通过单调递增 kv 消息发送新 blob 到客户端
  * 6. yield checkpoint — 回写 compacted ConversationState
  * 7. yield summaryCompleted — 通知客户端 summarize 完成
  * 8. 返回 compacted 状态供后续 round 继续使用
  */
-async function* performInlineAutoSummarize(params: {
+export async function* performInlineAutoSummarize(params: {
   parsed: ParsedRunRequest
+  session: AgentSession | null
   allBlobIds: string[]
   summaryArchiveIds: string[]
   usedTokensEstimate: number
@@ -519,15 +519,31 @@ async function* performInlineAutoSummarize(params: {
   messages: LLMMessage[]
   route: ReturnType<typeof resolveProviderRuntime>
   readPaths: string[]
+  allocateBlobId: () => number
 }): AsyncGenerator<AgentServerMessage, {
   newBlobIds: string[]
   newSummaryArchiveIds: string[]
   newUsedTokens: number
   newMessages: LLMMessage[]
 } | null> {
-  const { parsed, allBlobIds, summaryArchiveIds, usedTokensEstimate, contextTokenLimit, route } = params
+  const { parsed, session, allBlobIds, summaryArchiveIds, usedTokensEstimate, contextTokenLimit, route, allocateBlobId } = params
 
-  const historyEntries = repairHistoryEntries(hydrateHistoryEntries(allBlobIds))
+  if (session && isSessionCancelled(session))
+    return null
+
+  const hydratedEntries = hydrateHistoryEntries(allBlobIds)
+  const missingHistoryBlobs = Math.max(0, allBlobIds.length - hydratedEntries.length)
+  if (missingHistoryBlobs > 0) {
+    logger.warn({
+      conversationId: parsed.conversationId,
+      requestedBlobs: allBlobIds.length,
+      resolvedBlobs: hydratedEntries.length,
+      missingHistoryBlobs,
+    }, '[AGENT] auto-summarize skipped due to incomplete history')
+    return null
+  }
+
+  const historyEntries = repairHistoryEntries(hydratedEntries)
   if (historyEntries.length === 0)
     return null
 
@@ -537,6 +553,9 @@ async function* performInlineAutoSummarize(params: {
     return null
   }
 
+  const anthropicBetas = resolveSummaryAnthropicBetas(route, contextTokenLimit)
+  const summaryMaxTokens = resolveSummaryMaxOutputTokens(route)
+
   logger.info({
     conversationId: parsed.conversationId,
     totalEntries: historyEntries.length,
@@ -545,6 +564,8 @@ async function* performInlineAutoSummarize(params: {
     leadingCount: compactionPlan.leading.length,
     usedTokensEstimate,
     contextTokenLimit,
+    summaryMaxTokens,
+    anthropicBetas,
   }, '[AGENT] auto-summarize: starting inline compaction')
 
   yield summaryStarted()
@@ -559,36 +580,35 @@ async function* performInlineAutoSummarize(params: {
     const llmStream = route.provider.stream({
       model: route.model,
       thinking: false,
+      maxTokens: summaryMaxTokens,
+      ...(anthropicBetas ? { anthropicBetas } : {}),
       messages: [
         { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
         { role: 'user', content: buildSummaryUserMessage(summarySourceText) },
       ],
     })
 
-    for await (const event of llmStream) {
-      if (event.type === 'text_delta') {
-        summaryText += event.text
-        yield summary(event.text)
-      }
+    const streamed = yield* streamSummaryWithHeartbeat({
+      stream: llmStream,
+      session,
+    })
+    if (streamed.cancelled) {
+      logger.info({ conversationId: parsed.conversationId }, '[AGENT] auto-summarize: cancelled by client')
+      return null
     }
+    summaryText = streamed.summaryText
   }
   catch (error) {
-    logger.warn({ error: (error as Error).message }, '[AGENT] auto-summarize: LLM failed, using local fallback')
+    logger.warn({ error: (error as Error).message }, '[AGENT] auto-summarize: LLM failed; keeping original history intact')
+    yield summaryCompleted('Auto-compaction skipped: summary generation failed.')
+    return null
   }
 
   summaryText = summaryText.trim()
   if (!summaryText) {
-    summaryText = summarySourceText
-      .split('\n')
-      .map(line => line.trim())
-      .filter(Boolean)
-      .slice(0, 12)
-      .map(line => `- ${line.replace(LEADING_DASH_RE, '')}`)
-      .join('\n')
-      .slice(0, 4000)
-  }
-  if (!summaryText) {
-    summaryText = '- Prior conversation compacted.'
+    logger.warn({ conversationId: parsed.conversationId }, '[AGENT] auto-summarize: LLM returned empty summary; keeping original history intact')
+    yield summaryCompleted('Auto-compaction skipped: empty summary returned.')
+    return null
   }
 
   const artifacts = createCompactionArtifacts({
@@ -597,9 +617,9 @@ async function* performInlineAutoSummarize(params: {
     previousSummaryArchiveIds: summaryArchiveIds,
   })
 
-  yield kvMessage(1, artifacts.summaryBlobId, artifacts.summaryBlobData)
-  for (const [index, archiveBlob] of artifacts.archiveBlobs.entries()) {
-    yield kvMessage(2 + index, archiveBlob.blobId, archiveBlob.blobData, archiveBlob.blobDataRaw)
+  yield kvMessage(allocateBlobId(), artifacts.summaryBlobId, artifacts.summaryBlobData)
+  for (const archiveBlob of artifacts.archiveBlobs) {
+    yield kvMessage(allocateBlobId(), archiveBlob.blobId, archiveBlob.blobData, archiveBlob.blobDataRaw)
   }
 
   const compactedTokenDetails = clampTokenDetails(
@@ -1390,6 +1410,7 @@ export async function* handleConversationRun(
 
         const compactionResult = yield* performInlineAutoSummarize({
           parsed,
+          session,
           allBlobIds: allBlobIdsForCheckpoint,
           summaryArchiveIds: currentSummaryArchiveIds,
           usedTokensEstimate,
@@ -1397,17 +1418,27 @@ export async function* handleConversationRun(
           messages,
           route,
           readPaths: [...readContext.readPaths],
+          allocateBlobId: () => ++blobCounter,
         })
+
+        if (session && isSessionCancelled(session)) {
+          logger.info({
+            conversationId: parsed.conversationId,
+            round,
+            reason: session.cancelledReason,
+          }, '[CANCEL] run cancelled during inline auto-summarize')
+          return
+        }
 
         if (compactionResult) {
           // 用 compacted 后的状态替换当前状态，继续后续 round
+          // 保留 blobCounter 单调递增，避免 KV blob ID 撞号
           messages = compactionResult.newMessages
           parsed.historyBlobIds = compactionResult.newBlobIds
           currentSummaryArchiveIds = compactionResult.newSummaryArchiveIds
           usedTokensEstimate = compactionResult.newUsedTokens
           // 重置 blob 追踪：compaction 后 blobIds 都已合并到 parsed.historyBlobIds
           blobIds = []
-          blobCounter = 0
           nextBlobbedMessageIndex = messages.length
           autoCompactConsecutiveFailures = 0 // 成功后重置
 
