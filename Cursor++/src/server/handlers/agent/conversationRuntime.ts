@@ -11,6 +11,7 @@ import { decodeBlob } from './blob'
 import { cacheBlob, getCachedBlob } from './blobStore'
 import { emitFinalCheckpoint, emitRollingCheckpoint } from './checkpointManager'
 import { ContextTokenTracker } from './tokenCounter'
+import { tryAcquireCompactionLock } from './compactionLock'
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy'
 import { extractPlainTextContent, flushMessageBlobs, hydrateHistoryEntries, rebuildConversationHistory, repairHistoryEntries, sendAndCacheBlob } from './historyManager'
 import { buildMessages, workspaceUris } from './protocol'
@@ -611,7 +612,8 @@ async function* performInlineAutoSummarize(params: {
     contextTokenLimit,
   )
 
-  persistConversationCheckpoint({ kind: 'committed',
+  await persistConversationCheckpoint({
+    kind: 'committed',
     conversationId: parsed.conversationId,
     rootBlobIds: artifacts.nextRootBlobIds,
     turnBlobIds: parsed.historyTurnBlobIds,
@@ -619,7 +621,7 @@ async function* performInlineAutoSummarize(params: {
     tokenDetails: compactedTokenDetails,
     mode: parsed.mode,
     updatedAt: Date.now(),
-  })
+  }).catch(() => {})
 
   yield checkpoint(
     artifacts.nextRootBlobIds,
@@ -1379,50 +1381,65 @@ export async function* handleConversationRun(
       // (对齐 Claude Code autoCompactIfNeeded 的 consecutiveFailures 熔断机制)
       if (autoCompactConsecutiveFailures < MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES
         && shouldTriggerCompaction(usedTokensEstimate, contextTokenLimit)) {
-        logger.info({
-          conversationId: parsed.conversationId,
-          round,
-          usedTokensEstimate,
-          contextTokenLimit,
-          threshold: getAutoCompactThreshold(contextTokenLimit),
-          consecutiveFailures: autoCompactConsecutiveFailures,
-        }, '[AGENT] auto-summarize: threshold exceeded, triggering inline compaction')
-
-        const compactionResult = yield* performInlineAutoSummarize({
-          parsed,
-          allBlobIds: allBlobIdsForCheckpoint,
-          summaryArchiveIds: currentSummaryArchiveIds,
-          usedTokensEstimate,
-          contextTokenLimit,
-          messages,
-          route,
-          readPaths: [...readContext.readPaths],
-        })
-
-        if (compactionResult) {
-          // 用 compacted 后的状态替换当前状态，继续后续 round
-          messages = compactionResult.newMessages
-          parsed.historyBlobIds = compactionResult.newBlobIds
-          currentSummaryArchiveIds = compactionResult.newSummaryArchiveIds
-          usedTokensEstimate = compactionResult.newUsedTokens
-          // 重置 blob 追踪：compaction 后 blobIds 都已合并到 parsed.historyBlobIds
-          blobIds = []
-          blobCounter = 0
-          nextBlobbedMessageIndex = messages.length
-          autoCompactConsecutiveFailures = 0 // 成功后重置
-
+        const compactionLease = tryAcquireCompactionLock(parsed.conversationId)
+        if (!compactionLease) {
           logger.info({
             conversationId: parsed.conversationId,
-            newMessageCount: messages.length,
-            newUsedTokens: usedTokensEstimate,
-          }, '[AGENT] auto-summarize: state replaced, continuing agent loop')
-        } else {
-          autoCompactConsecutiveFailures++
-          logger.warn({
-            conversationId: parsed.conversationId,
-            consecutiveFailures: autoCompactConsecutiveFailures,
-            maxFailures: MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES,
-          }, '[AGENT] auto-summarize: compaction failed, incrementing failure counter')
+            round,
+          }, '[AGENT] auto-summarize: another compaction is already in progress, skipping')
+        }
+        else {
+          try {
+            logger.info({
+              conversationId: parsed.conversationId,
+              round,
+              usedTokensEstimate,
+              contextTokenLimit,
+              threshold: getAutoCompactThreshold(contextTokenLimit),
+              consecutiveFailures: autoCompactConsecutiveFailures,
+            }, '[AGENT] auto-summarize: threshold exceeded, triggering inline compaction')
+
+            const compactionResult = yield* performInlineAutoSummarize({
+              parsed,
+              allBlobIds: allBlobIdsForCheckpoint,
+              summaryArchiveIds: currentSummaryArchiveIds,
+              usedTokensEstimate,
+              contextTokenLimit,
+              messages,
+              route,
+              readPaths: [...readContext.readPaths],
+            })
+
+            if (compactionResult) {
+              // 用 compacted 后的状态替换当前状态，继续后续 round
+              messages = compactionResult.newMessages
+              parsed.historyBlobIds = compactionResult.newBlobIds
+              currentSummaryArchiveIds = compactionResult.newSummaryArchiveIds
+              usedTokensEstimate = compactionResult.newUsedTokens
+              // 重置 blob 追踪：compaction 后 blobIds 都已合并到 parsed.historyBlobIds
+              blobIds = []
+              blobCounter = 0
+              nextBlobbedMessageIndex = messages.length
+              autoCompactConsecutiveFailures = 0 // 成功后重置
+
+              logger.info({
+                conversationId: parsed.conversationId,
+                newMessageCount: messages.length,
+                newUsedTokens: usedTokensEstimate,
+              }, '[AGENT] auto-summarize: state replaced, continuing agent loop')
+            }
+            else {
+              autoCompactConsecutiveFailures++
+              logger.warn({
+                conversationId: parsed.conversationId,
+                consecutiveFailures: autoCompactConsecutiveFailures,
+                maxFailures: MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES,
+              }, '[AGENT] auto-summarize: compaction failed, incrementing failure counter')
+            }
+          }
+          finally {
+            compactionLease.release()
+          }
         }
       }
     }
