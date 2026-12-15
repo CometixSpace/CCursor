@@ -12,6 +12,7 @@ import { cacheBlob, getCachedBlob } from './blobStore'
 import { emitFinalCheckpoint, emitRollingCheckpoint } from './checkpointManager'
 import { ContextTokenTracker } from './tokenCounter'
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy'
+import { COMPACTION_CONTINUATION_TEXT, COMPACTION_SUMMARY_PREFIX } from './constants'
 import { extractPlainTextContent, flushMessageBlobs, hydrateHistoryEntries, rebuildConversationHistory, repairHistoryEntries, sendAndCacheBlob } from './historyManager'
 import { buildMessages, workspaceUris } from './protocol'
 import { checkpoint, editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summary, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
@@ -531,7 +532,7 @@ async function* performInlineAutoSummarize(params: {
   if (historyEntries.length === 0)
     return null
 
-  const compactionPlan = planCompaction(historyEntries)
+  const compactionPlan = planCompaction(historyEntries, { maxTokens: contextTokenLimit })
   if (compactionPlan.summarizeEntries.length === 0) {
     logger.info({ conversationId: parsed.conversationId }, '[AGENT] auto-summarize: nothing to compact')
     return null
@@ -597,15 +598,20 @@ async function* performInlineAutoSummarize(params: {
     previousSummaryArchiveIds: summaryArchiveIds,
   })
 
-  yield kvMessage(1, artifacts.summaryBlobId, artifacts.summaryBlobData)
-  for (const [index, archiveBlob] of artifacts.archiveBlobs.entries()) {
-    yield kvMessage(2 + index, archiveBlob.blobId, archiveBlob.blobData, archiveBlob.blobDataRaw)
+  let nextKvId = 1
+  yield kvMessage(nextKvId++, artifacts.summaryBlobId, artifacts.summaryBlobData)
+  if (artifacts.continuationBlobId && artifacts.continuationBlobData) {
+    yield kvMessage(nextKvId++, artifacts.continuationBlobId, artifacts.continuationBlobData)
+  }
+  for (const archiveBlob of artifacts.archiveBlobs) {
+    yield kvMessage(nextKvId++, archiveBlob.blobId, archiveBlob.blobData, archiveBlob.blobDataRaw)
   }
 
   const compactedTokenDetails = clampTokenDetails(
     estimateMessagesTokens([
       ...compactionPlan.leading.map(entry => entry.message),
-      { role: 'assistant', content: `Previous conversation summary:\n${artifacts.summaryText}` },
+      { role: 'assistant', content: `${COMPACTION_SUMMARY_PREFIX}${artifacts.summaryText}` },
+      ...(artifacts.continuationBlobId ? [{ role: 'user' as const, content: COMPACTION_CONTINUATION_TEXT }] : []),
       ...compactionPlan.keepTail.map(entry => entry.message),
     ]),
     contextTokenLimit,

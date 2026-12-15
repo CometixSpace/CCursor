@@ -7,6 +7,7 @@ import { clampTokenDetails, computeContextUsagePercent } from './usage';
 import { resolveProviderRuntime } from '../llm';
 import { hydrateHistoryEntries, repairHistoryEntries } from './historyManager';
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy';
+import { COMPACTION_CONTINUATION_TEXT, COMPACTION_SUMMARY_PREFIX } from './constants';
 import { executePreCompactHook } from './hookRuntime';
 import { persistConversationCheckpoint } from '../../database/checkpoints';
 import { SUMMARY_SYSTEM_PROMPT, buildSummaryUserMessage } from './summaryPrompt';
@@ -20,10 +21,11 @@ export async function* handleSummarizeAction(
     const hydratedHistoryEntries = hydrateHistoryEntries(parsed.historyBlobIds);
     const missingHistoryBlobs = Math.max(0, parsed.historyBlobIds.length - hydratedHistoryEntries.length);
     const historyEntries = repairHistoryEntries(hydratedHistoryEntries);
-    const compactionPlan = planCompaction(historyEntries);
+    const summaryContextLimit = parsed.historyTokenDetails?.maxTokens ?? parsed.contextTokenLimit ?? route.contextTokenLimit;
+    const compactionPlan = planCompaction(historyEntries, { maxTokens: summaryContextLimit });
     const currentTokenDetails = clampTokenDetails(
         parsed.historyTokenDetails?.usedTokens ?? estimateMessagesTokens(historyEntries.map(entry => entry.message)),
-        parsed.historyTokenDetails?.maxTokens ?? parsed.contextTokenLimit ?? route.contextTokenLimit,
+        summaryContextLimit,
     );
     const contextUsagePercent = computeContextUsagePercent(currentTokenDetails.usedTokens, currentTokenDetails.maxTokens);
     const generationId = randomUUID();
@@ -196,15 +198,20 @@ export async function* handleSummarizeAction(
         previousSummaryArchiveIds: parsed.historySummaryArchiveIds,
     });
 
-    yield kvMessage(1, artifacts.summaryBlobId, artifacts.summaryBlobData);
-    for (const [index, archiveBlob] of artifacts.archiveBlobs.entries()) {
-        yield kvMessage(2 + index, archiveBlob.blobId, archiveBlob.blobData, archiveBlob.blobDataRaw);
+    let nextKvId = 1;
+    yield kvMessage(nextKvId++, artifacts.summaryBlobId, artifacts.summaryBlobData);
+    if (artifacts.continuationBlobId && artifacts.continuationBlobData) {
+        yield kvMessage(nextKvId++, artifacts.continuationBlobId, artifacts.continuationBlobData);
+    }
+    for (const archiveBlob of artifacts.archiveBlobs) {
+        yield kvMessage(nextKvId++, archiveBlob.blobId, archiveBlob.blobData, archiveBlob.blobDataRaw);
     }
 
     const compactedUsedTokens = clampTokenDetails(
         estimateMessagesTokens([
             ...compactionPlan.leading.map(entry => entry.message),
-            { role: 'assistant', content: `Previous conversation summary:\n${artifacts.summaryText}` },
+            { role: 'assistant', content: `${COMPACTION_SUMMARY_PREFIX}${artifacts.summaryText}` },
+            ...(artifacts.continuationBlobId ? [{ role: 'user' as const, content: COMPACTION_CONTINUATION_TEXT }] : []),
             ...compactionPlan.keepTail.map(entry => entry.message),
         ]),
         currentTokenDetails.maxTokens,

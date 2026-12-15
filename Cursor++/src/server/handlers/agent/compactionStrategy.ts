@@ -4,10 +4,14 @@ import { ConversationSummaryArchiveSchema } from '../../gen/agent_v1_pb';
 import { cacheBlob } from './blobStore';
 import { encodeBlob } from './blob';
 import {
+    COMPACTION_CONTINUATION_TEXT,
     COMPACTION_LONG_BODY_KEEP_TAIL,
     COMPACTION_LONG_BODY_THRESHOLD,
     COMPACTION_MEDIUM_BODY_KEEP_TAIL,
     COMPACTION_MEDIUM_BODY_THRESHOLD,
+    COMPACTION_SUMMARY_PREFIX,
+    COMPACTION_TAIL_BUDGET_RATIO,
+    IMAGE_BLOCK_ESTIMATED_TOKENS,
 } from './constants';
 import type { LLMMessage } from '../llm/types';
 import type { HistoryEntry } from './historyManager';
@@ -17,12 +21,24 @@ export interface CompactionPlan {
     leading: HistoryEntry[];
     summarizeEntries: HistoryEntry[];
     keepTail: HistoryEntry[];
+    /**
+     * Entries actually removed from history and replaced by the summary.
+     * Excludes a user instruction that is pinned into `keepTail` while still
+     * retained in `summarizeEntries` for summary context.
+     */
+    replacedEntries: HistoryEntry[];
+}
+
+export interface CompactionPlanOptions {
+    maxTokens?: number;
 }
 
 export interface CompactionArtifacts {
     summaryText: string;
     summaryBlobId: string;
     summaryBlobData: string;
+    continuationBlobId?: string;
+    continuationBlobData?: string;
     archiveBlobs: Array<{ blobId: string; blobData: string; blobDataRaw?: Uint8Array }>;
     nextRootBlobIds: string[];
     nextSummaryArchiveIds: string[];
@@ -85,14 +101,186 @@ export function formatMessageForSummary(message: LLMMessage): string {
 }
 
 export function estimateTextTokens(text: string): number {
-    return Math.max(1, Math.ceil(text.length / 4));
+    if (!text) return 0;
+    // Count in quarter-tokens to avoid floating-point drift:
+    //   CJK / fullwidth / surrogate code units (>= 0x2E80) -> 1.0 token (4 units)
+    //   Other non-ASCII (Cyrillic, Arabic, Indic, Thai, ...) -> 0.5 token (2 units)
+    //   ASCII (< 0x80) -> 0.25 token (1 unit)
+    let quarterTokens = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code >= 0x2E80) {
+            quarterTokens += 4;
+        } else if (code >= 0x80) {
+            quarterTokens += 2;
+        } else {
+            quarterTokens += 1;
+        }
+    }
+    return Math.max(1, Math.ceil(quarterTokens / 4));
+}
+
+export function estimateMessageTokens(message: LLMMessage | { role: string; content: string }): number {
+    if (typeof message.content === 'string') {
+        return estimateTextTokens(message.content);
+    }
+    let tokens = 0;
+    for (const block of message.content) {
+        switch (block.type) {
+            case 'text':
+            case 'thinking':
+                tokens += estimateTextTokens(block.text);
+                break;
+            case 'image':
+                tokens += IMAGE_BLOCK_ESTIMATED_TOKENS;
+                break;
+            case 'tool_use':
+                tokens += estimateTextTokens(block.name) + estimateTextTokens(JSON.stringify(block.input));
+                break;
+            case 'tool_result':
+                // Count real tool_result payload directly (do NOT shrink GetDynamicTools via formatToolResultForSummary)
+                tokens += estimateTextTokens(block.toolName ?? '') + estimateTextTokens(block.content);
+                break;
+        }
+    }
+    return tokens;
 }
 
 export function estimateMessagesTokens(messages: Array<LLMMessage | { role: string; content: string }>): number {
-    return messages.reduce((sum, message) => sum + estimateTextTokens(typeof message.content === 'string' ? message.content : formatMessageForSummary(message as LLMMessage)), 0);
+    let total = 0;
+    for (const message of messages) {
+        total += estimateMessageTokens(message);
+    }
+    return total;
 }
 
-export function planCompaction(entries: HistoryEntry[]): CompactionPlan {
+export function estimateEntriesTokens(entries: HistoryEntry[]): number {
+    let total = 0;
+    for (const entry of entries) {
+        total += estimateMessageTokens(entry.message);
+    }
+    return total;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return !!value && typeof value === 'object';
+}
+
+function isSyntheticToolResultText(text: string): boolean {
+    const trimmed = text.trim();
+    return trimmed.startsWith('[Prior tool result:') || trimmed.startsWith('[previous tool result');
+}
+
+export function isSummaryEntry(entry: HistoryEntry): boolean {
+    if (isSummaryBlobMessage(entry.raw)) return true;
+    const { message } = entry;
+    if (message.role !== 'assistant') return false;
+    if (typeof message.content === 'string') {
+        return message.content.startsWith(COMPACTION_SUMMARY_PREFIX);
+    }
+    return message.content.length === 1
+        && message.content[0].type === 'text'
+        && message.content[0].text.startsWith(COMPACTION_SUMMARY_PREFIX);
+}
+
+export function isCompactionContinuationEntry(entry: HistoryEntry): boolean {
+    const providerOptions = entry.raw.providerOptions;
+    if (isRecord(providerOptions) && isRecord(providerOptions.cursor) && providerOptions.cursor.isCompactionContinuation === true) {
+        return true;
+    }
+    const { message } = entry;
+    if (message.role !== 'user') return false;
+    if (typeof message.content === 'string') {
+        return message.content === COMPACTION_CONTINUATION_TEXT;
+    }
+    return message.content.length === 1
+        && message.content[0].type === 'text'
+        && message.content[0].text === COMPACTION_CONTINUATION_TEXT;
+}
+
+export function isImageOnlyUserEntry(entry: HistoryEntry): boolean {
+    const { message } = entry;
+    if (message.role !== 'user' || typeof message.content === 'string') {
+        return false;
+    }
+    return message.content.length > 0 && message.content.every(block => block.type === 'image');
+}
+
+export function isUserInstruction(entry: HistoryEntry): boolean {
+    const { message } = entry;
+    if (message.role !== 'user') return false;
+    if (isCompactionContinuationEntry(entry)) return false;
+    if (typeof message.content === 'string') {
+        const trimmed = message.content.trim();
+        return trimmed.length > 0 && !isSyntheticToolResultText(trimmed);
+    }
+    if (message.content.some(block => block.type === 'tool_result')) {
+        return false;
+    }
+    return message.content.some(
+        block => block.type === 'text'
+            && block.text.trim().length > 0
+            && !isSyntheticToolResultText(block.text),
+    );
+}
+
+/**
+ * Given the start index of an atomic execution unit in `body`, return the start index
+ * of the next unit.
+ *
+ * An atomic execution unit consists of:
+ *   1. One leading non-tool message (user, plain assistant, or assistant with tool_use)
+ *   2. All immediately following `role === 'tool'` messages
+ *   3. Any immediately following image-only `user` messages (injected by Read tool results)
+ *      attached to that tool round.
+ */
+function nextExecutionUnitStart(body: HistoryEntry[], startIndex: number): number {
+    if (startIndex >= body.length) return body.length;
+    let i = startIndex + 1;
+    let sawTool = body[startIndex].message.role === 'tool';
+    while (i < body.length && body[i].message.role === 'tool') {
+        sawTool = true;
+        i++;
+    }
+    if (sawTool) {
+        while (i < body.length && isImageOnlyUserEntry(body[i])) {
+            i++;
+        }
+    }
+    return i;
+}
+
+function fitTailToBudget(
+    body: HistoryEntry[],
+    initialSummarizeCount: number,
+    entryTokens: number[],
+    tailBudget: number,
+): number {
+    if (tailBudget <= 0 || initialSummarizeCount >= body.length) {
+        return initialSummarizeCount;
+    }
+
+    // O(N) suffix sum: suffixTokens[i] = sum(entryTokens[i..body.length-1])
+    const suffixTokens = new Array<number>(body.length + 1);
+    suffixTokens[body.length] = 0;
+    for (let i = body.length - 1; i >= 0; i--) {
+        suffixTokens[i] = suffixTokens[i + 1] + entryTokens[i];
+    }
+
+    let summarizeCount = initialSummarizeCount;
+    while (summarizeCount < body.length && suffixTokens[summarizeCount] > tailBudget) {
+        const nextStart = nextExecutionUnitStart(body, summarizeCount);
+        // Always keep at least the final complete execution unit.
+        if (nextStart >= body.length) {
+            break;
+        }
+        summarizeCount = nextStart;
+    }
+
+    return summarizeCount;
+}
+
+export function planCompaction(entries: HistoryEntry[], options?: CompactionPlanOptions): CompactionPlan {
     const leading: HistoryEntry[] = [];
     let index = 0;
 
@@ -118,43 +306,130 @@ export function planCompaction(entries: HistoryEntry[]): CompactionPlan {
         summarizeCount = Math.max(0, body.length - keepTailCount);
     }
 
-    // tool 配对完整性: 确保切分点不在 tool call/result 之间。
-    //
-    // 消息序列: assistant(tool_use:A) → tool(result:A) → assistant(tool_use:B) → tool(result:B)
-    //
-    // 如果 keepTail 以 tool role 开头, 其配对的 assistant(tool_use) 在 summarize 侧,
-    // 发给 OpenAI 时报 "No tool call found for function call output"。
-    //
-    // 同理, 如果 keepTail 以 assistant(含 tool_use) 开头, 但下一条 tool(result)
-    // 被切到 summarize 侧, assistant 的 tool_use 就没有配对结果。
-    //
-    // 修复: 向前扩展 keepTail 到最近的安全边界 (user 或无 tool_use 的 assistant)。
+    // Tool-pair boundary integrity:
+    // keepTail must NOT start on a `role === 'tool'` message (whose matching assistant(tool_use)
+    // is in summarizeEntries) or on a run of Read-injected image-only user messages attached to
+    // a preceding tool result (symmetric with `nextExecutionUnitStart`). Note that starting
+    // keepTail on assistant(tool_use) is SAFE because all its tool results follow it inside keepTail.
     while (summarizeCount > 0) {
         const first = body[summarizeCount];
         if (!first) break;
-        // keepTail 首条是 tool result → 配对的 tool_call 在 summarize 侧
         if (first.message.role === 'tool') {
             summarizeCount--;
             continue;
         }
-        // keepTail 首条是 assistant 且含 tool_use → 下面的 tool result 可能被切走
-        if (first.message.role === 'assistant' && hasToolUse(first.message)) {
-            summarizeCount--;
-            continue;
+        if (isImageOnlyUserEntry(first)) {
+            let prev = summarizeCount - 1;
+            while (prev >= 0 && isImageOnlyUserEntry(body[prev])) {
+                prev--;
+            }
+            if (prev >= 0 && body[prev].message.role === 'tool') {
+                summarizeCount = prev;
+                continue;
+            }
         }
         break;
     }
 
+    const tailBudget = options?.maxTokens && options.maxTokens > 0
+        ? Math.floor(options.maxTokens * COMPACTION_TAIL_BUDGET_RATIO)
+        : undefined;
+    const entryTokens = body.map(entry => estimateMessageTokens(entry.message));
+
+    if (tailBudget !== undefined && summarizeCount < body.length) {
+        summarizeCount = fitTailToBudget(body, summarizeCount, entryTokens, tailBudget);
+    }
+
+    // Move any stale compaction continuation entry at the head of keepTail back to
+    // summarizeEntries so outdated continuation scaffolding does not linger in keepTail.
+    while (summarizeCount < body.length - 1 && isCompactionContinuationEntry(body[summarizeCount])) {
+        summarizeCount++;
+    }
+
+    let summarizeEntries = body.slice(0, summarizeCount);
+    let keepTail = body.slice(summarizeCount);
+    let pinnedUserIndex = -1;
+
+    // Pin the latest user instruction into keepTail when keepTail has no real user instruction
+    // (common in long tool chains) and keepTail[0] is not already a user message (preventing
+    // consecutive user turns on Gemini/Anthropic), while keeping total keepTail within tailBudget.
+    if (
+        keepTail.length > 0
+        && keepTail[0].message.role !== 'user'
+        && !keepTail.some(isUserInstruction)
+    ) {
+        for (let i = summarizeCount - 1; i >= 0; i--) {
+            if (!isUserInstruction(body[i])) continue;
+            const userTokens = entryTokens[i];
+            if (tailBudget === undefined) {
+                keepTail = [body[i], ...keepTail];
+                pinnedUserIndex = i;
+            } else if (userTokens <= tailBudget) {
+                let keepTailTokens = 0;
+                for (let k = summarizeCount; k < body.length; k++) {
+                    keepTailTokens += entryTokens[k];
+                }
+                if (userTokens + keepTailTokens <= tailBudget) {
+                    keepTail = [body[i], ...keepTail];
+                    pinnedUserIndex = i;
+                } else {
+                    // Try to free space from the front of keepTail by whole atomic execution units
+                    // while always preserving at least the final execution unit.
+                    let candidateStart = summarizeCount;
+                    let candidateTailTokens = keepTailTokens;
+                    while (candidateStart < body.length && userTokens + candidateTailTokens > tailBudget) {
+                        const nextStart = nextExecutionUnitStart(body, candidateStart);
+                        if (nextStart >= body.length) {
+                            break;
+                        }
+                        for (let k = candidateStart; k < nextStart; k++) {
+                            candidateTailTokens -= entryTokens[k];
+                        }
+                        candidateStart = nextStart;
+                    }
+                    while (candidateStart < body.length - 1 && isCompactionContinuationEntry(body[candidateStart])) {
+                        candidateTailTokens -= entryTokens[candidateStart];
+                        candidateStart++;
+                    }
+                    if (
+                        userTokens + candidateTailTokens <= tailBudget
+                        && body[candidateStart].message.role !== 'user'
+                        && !body.slice(candidateStart).some(isUserInstruction)
+                    ) {
+                        summarizeCount = candidateStart;
+                        summarizeEntries = body.slice(0, summarizeCount);
+                        keepTail = [body[i], ...body.slice(summarizeCount)];
+                        pinnedUserIndex = i;
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    const replacedEntries = pinnedUserIndex >= 0
+        ? summarizeEntries.filter((_, i) => i !== pinnedUserIndex)
+        : summarizeEntries;
+
+    // Skip meaningless compaction when nothing real would be replaced (e.g. only old summaries).
+    if (
+        replacedEntries.length === 0
+        || replacedEntries.every(entry => isSummaryEntry(entry) || isCompactionContinuationEntry(entry))
+    ) {
+        return {
+            leading,
+            summarizeEntries: [],
+            keepTail: body,
+            replacedEntries: [],
+        };
+    }
+
     return {
         leading,
-        summarizeEntries: body.slice(0, summarizeCount),
-        keepTail: body.slice(summarizeCount),
+        summarizeEntries,
+        keepTail,
+        replacedEntries,
     };
-}
-
-function hasToolUse(message: LLMMessage): boolean {
-    if (typeof message.content === 'string') return false;
-    return message.content.some(b => b.type === 'tool_use');
 }
 
 function encodeBinaryBlob(bytes: Uint8Array): { blobId: string; blobData: string; blobDataRaw: Uint8Array } {
@@ -170,13 +445,28 @@ export function createCompactionArtifacts(params: {
 }): CompactionArtifacts {
     const summaryBlob = encodeBlob({
         role: 'assistant',
-        content: `Previous conversation summary:\n${params.summaryText}`,
+        content: `${COMPACTION_SUMMARY_PREFIX}${params.summaryText}`,
         providerOptions: { cursor: { isSummary: true } },
     });
     cacheBlob(summaryBlob.blobId, summaryBlob.blobData);
 
-    const archiveSourceBlobIds = params.plan.summarizeEntries
-        .filter(entry => !isSummaryBlobMessage(entry.raw))
+    // Avoid consecutive assistant messages (summary -> assistant keepTail[0]), which violates
+    // strict role alternation on Gemini and Anthropic (and avoids merging text before thinking).
+    const needsContinuation = params.plan.keepTail.length > 0
+        && params.plan.keepTail[0].message.role === 'assistant';
+    let continuationBlob: { blobId: string; blobData: string } | undefined;
+    if (needsContinuation) {
+        continuationBlob = encodeBlob({
+            role: 'user',
+            content: COMPACTION_CONTINUATION_TEXT,
+            providerOptions: { cursor: { isCompactionContinuation: true } },
+        });
+        cacheBlob(continuationBlob.blobId, continuationBlob.blobData);
+    }
+
+    const replacedEntries = params.plan.replacedEntries ?? params.plan.summarizeEntries;
+    const archiveSourceBlobIds = replacedEntries
+        .filter(entry => !isSummaryEntry(entry) && !isCompactionContinuationEntry(entry))
         .map(entry => entry.blobId);
 
     const archiveBlobs: Array<{ blobId: string; blobData: string; blobDataRaw?: Uint8Array }> = [];
@@ -186,7 +476,7 @@ export function createCompactionArtifacts(params: {
         const archiveMessage = create(ConversationSummaryArchiveSchema, {
             summarizedMessages: archiveSourceBlobIds.map(blobId => encoder.encode(blobId)),
             summary: params.summaryText,
-            windowTail: params.plan.keepTail.length,
+            windowTail: params.plan.keepTail.length + (continuationBlob ? 1 : 0),
             summaryMessage: encoder.encode(summaryBlob.blobId),
         });
         const archiveBlob = encodeBinaryBlob(toBinary(ConversationSummaryArchiveSchema, archiveMessage));
@@ -199,10 +489,17 @@ export function createCompactionArtifacts(params: {
         summaryText: params.summaryText,
         summaryBlobId: summaryBlob.blobId,
         summaryBlobData: summaryBlob.blobData,
+        ...(continuationBlob
+            ? {
+                continuationBlobId: continuationBlob.blobId,
+                continuationBlobData: continuationBlob.blobData,
+            }
+            : {}),
         archiveBlobs,
         nextRootBlobIds: [
             ...params.plan.leading.map(entry => entry.blobId),
             summaryBlob.blobId,
+            ...(continuationBlob ? [continuationBlob.blobId] : []),
             ...params.plan.keepTail.map(entry => entry.blobId),
         ],
         nextSummaryArchiveIds,

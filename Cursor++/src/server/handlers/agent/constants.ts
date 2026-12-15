@@ -47,3 +47,7 @@ export const COMPACTION_MEDIUM_BODY_THRESHOLD = 2;
 export const COMPACTION_MEDIUM_BODY_KEEP_TAIL = 2;
 export const COMPACTION_LONG_BODY_THRESHOLD = 8;
 export const COMPACTION_LONG_BODY_KEEP_TAIL = 6;
+export const COMPACTION_TAIL_BUDGET_RATIO = 0.25;
+export const IMAGE_BLOCK_ESTIMATED_TOKENS = 1600;
+export const COMPACTION_SUMMARY_PREFIX = 'Previous conversation summary:\n';
+export const COMPACTION_CONTINUATION_TEXT = '[Continued from previous conversation summary above. Please continue executing the current task.]';
