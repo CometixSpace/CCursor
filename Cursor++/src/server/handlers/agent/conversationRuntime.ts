@@ -495,6 +495,65 @@ function flushPendingAssistantPrefix(params: {
 }
 
 /**
+ * Blob serialization intentionally omits in-memory `thinking.sourceModel`.
+ * After inline auto-compaction rehydrates `keepTail` from blobs, backfill
+ * `sourceModel` from the pre-compaction in-memory messages so same-model
+ * signed thinking blocks (Anthropic signatures / OpenAI Responses reasoning items)
+ * are not misclassified as unknown-origin and stripped on the next turn.
+ */
+export function restoreThinkingSourceModels(
+  rebuiltMessages: LLMMessage[],
+  originalMessages: LLMMessage[],
+): LLMMessage[] {
+  const sourceModelBySignature = new Map<string, string>()
+  const sourceModelByThinkingText = new Map<string, string | null>()
+
+  for (const msg of originalMessages) {
+    if (msg.role !== 'assistant' || typeof msg.content === 'string')
+      continue
+    for (const block of msg.content) {
+      if (block.type === 'thinking' && block.sourceModel) {
+        if (block.signature)
+          sourceModelBySignature.set(block.signature, block.sourceModel)
+        if (block.text) {
+          const existing = sourceModelByThinkingText.get(block.text)
+          if (existing === undefined) {
+            sourceModelByThinkingText.set(block.text, block.sourceModel)
+          }
+          else if (existing !== block.sourceModel) {
+            // Ambiguous text across multiple models: never backfill by text.
+            sourceModelByThinkingText.set(block.text, null)
+          }
+        }
+      }
+    }
+  }
+
+  if (sourceModelBySignature.size === 0 && sourceModelByThinkingText.size === 0)
+    return rebuiltMessages
+
+  return rebuiltMessages.map((msg) => {
+    if (msg.role !== 'assistant' || typeof msg.content === 'string')
+      return msg
+    let mutated = false
+    const restoredContent = msg.content.map((block) => {
+      if (block.type !== 'thinking' || block.sourceModel)
+        return block
+      // Signed thinking blocks must match exclusively by signature so a foreign-model
+      // signature whose text happens to collide is never misattributed to the active model.
+      const sourceModel = block.signature
+        ? sourceModelBySignature.get(block.signature)
+        : (block.text ? sourceModelByThinkingText.get(block.text) ?? undefined : undefined)
+      if (!sourceModel)
+        return block
+      mutated = true
+      return { ...block, sourceModel }
+    })
+    return mutated ? { ...msg, content: restoredContent } : msg
+  })
+}
+
+/**
  * 在 Agent Run 流内执行 inline auto-summarize。
  *
  * 对应客户端分析中的链路①：服务端在 BiDi 流中自主决定 summarize，
@@ -664,6 +723,7 @@ async function* performInlineAutoSummarize(params: {
       ...repairDiagnostics,
     }, '[HISTORY_REPAIR] canonicalized conversation history')
   }
+  const restoredNewMessages = restoreThinkingSourceModels(repairedNewMessages, params.messages)
 
   logger.info({
     conversationId: parsed.conversationId,
@@ -671,14 +731,14 @@ async function* performInlineAutoSummarize(params: {
     newBlobCount: artifacts.nextRootBlobIds.length,
     previousUsedTokens: usedTokensEstimate,
     newUsedTokens: compactedTokenDetails.usedTokens,
-    newMessageCount: repairedNewMessages.length,
+    newMessageCount: restoredNewMessages.length,
   }, '[AGENT] auto-summarize: compaction complete')
 
   return {
     newBlobIds: artifacts.nextRootBlobIds,
     newSummaryArchiveIds: artifacts.nextSummaryArchiveIds,
     newUsedTokens: compactedTokenDetails.usedTokens,
-    newMessages: repairedNewMessages,
+    newMessages: restoredNewMessages,
   }
 }
 
