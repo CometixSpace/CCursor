@@ -19,14 +19,37 @@ function parseBundle(source, label) {
   }
 }
 
+const propKeyName = prop => (prop?.key?.type === 'Identifier' ? prop.key.name : (prop?.key?.type === 'Literal' ? prop.key.value : null));
+
+/**
+ * Cursor 3.32–3.33 的内联 Statsig 门控注册表为每个 gate 附加了冗余的 `name` 字段:
+ *   `nal_websocket_client:{name:"nal_websocket_client",client:!0,default:!1}`
+ * 识别并忽略此类元数据定义对象里的 `name` 字面量, 只保留真正的传输层引用点
+ * (如 3.26 的 `const On="nal_websocket_client"`、3.27+ 的 `featureGate:"nal_websocket_client"`),
+ * 同时仍保持 fail-closed。
+ */
+function isStatsigGateDefinitionName(node, ancestors) {
+  const parent = ancestors[ancestors.length - 2];
+  if (!parent || parent.type !== 'Property' || parent.computed || parent.value !== node) return false;
+  if (propKeyName(parent) !== 'name') return false;
+  const obj = ancestors[ancestors.length - 3];
+  if (!obj || obj.type !== 'ObjectExpression') return false;
+  const keys = new Set(obj.properties.filter(p => p.type === 'Property' && !p.computed).map(propKeyName));
+  if (!keys.has('default')) return false;
+  const outer = ancestors[ancestors.length - 4];
+  return keys.has('client') || (outer?.type === 'Property' && !outer.computed && propKeyName(outer) === 'nal_websocket_client');
+}
+
 function websocketAstInfo(source, label) {
   const ast = parseBundle(source, label);
   const gateLiterals = [];
   const acceptedOriginArrays = [];
 
-  walk.simple(ast, {
-    Literal(node) {
-      if (node.value === 'nal_websocket_client') gateLiterals.push(node);
+  walk.ancestor(ast, {
+    Literal(node, _state, ancestors) {
+      if (node.value !== 'nal_websocket_client') return;
+      if (isStatsigGateDefinitionName(node, ancestors)) return;
+      gateLiterals.push(node);
     },
     ArrayExpression(node) {
       const values = node.elements
