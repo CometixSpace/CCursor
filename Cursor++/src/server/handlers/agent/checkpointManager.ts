@@ -15,6 +15,7 @@ export function emitRollingCheckpoint(params: {
     summaryArchiveIds: string[];
     usedTokensEstimate: number;
     contextTokenLimit: number;
+    maxOutputTokens?: number;
     mode: string;
     lastAssistantContent: LLMContentBlock[] | undefined;
     usageTotals: UsageTotals;
@@ -44,6 +45,7 @@ export function emitRollingCheckpoint(params: {
         shouldTriggerCompaction: shouldTriggerCompaction(
             rollingTokenDetails.usedTokens,
             rollingTokenDetails.maxTokens,
+            params.maxOutputTokens,
         ),
         usageTotals: params.usageTotals,
     }, '[SESSION] round checkpoint update');
@@ -84,6 +86,7 @@ export function emitFinalCheckpoint(params: {
     summaryArchiveIds: string[];
     usedTokensEstimate: number;
     contextTokenLimit: number;
+    maxOutputTokens?: number;
     mode: string;
     lastAssistantContent: LLMContentBlock[] | undefined;
     usageTotals: UsageTotals;
@@ -109,7 +112,7 @@ export function emitFinalCheckpoint(params: {
         textLen: assistantSummary.text?.length ?? 0,
         tokenDetails,
         contextUsagePercent,
-        shouldTriggerCompaction: shouldTriggerCompaction(tokenDetails.usedTokens, tokenDetails.maxTokens),
+        shouldTriggerCompaction: shouldTriggerCompaction(tokenDetails.usedTokens, tokenDetails.maxTokens, params.maxOutputTokens),
         usageTotals: params.usageTotals,
     }, '[SESSION] checkpoint assistant content');
 

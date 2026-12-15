@@ -41,7 +41,12 @@ export type LLMStreamEvent
     | { type: 'tool_use_done', id: string, arguments?: string }
     | { type: 'done', usage: LLMUsage, stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | string }
 
-/** Token 用量 */
+/**
+ * Token 用量
+ *
+ * inputTokens 统一为本轮总 prompt token 数（含 cache read / cache write），
+ * 使 Anthropic、OpenAI 与 Gemini 保持一致口径；cacheReadTokens / cacheWriteTokens 为缓存子集明细。
+ */
 export interface LLMUsage {
   inputTokens: number
   outputTokens: number

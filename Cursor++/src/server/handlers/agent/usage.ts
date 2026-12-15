@@ -33,7 +33,9 @@ export function addUsage(totals: UsageTotals, usage: LLMUsage): UsageTotals {
  * 两者相加 ≈ 下一轮的预期 inputTokens, 作为"下一轮上下文压力"的近似。
  */
 export function estimateContextTokens(usage: LLMUsage): number {
-    return Math.max(0, usage.inputTokens + usage.outputTokens);
+    const input = Number.isFinite(usage.inputTokens) ? usage.inputTokens : 0;
+    const output = Number.isFinite(usage.outputTokens) ? usage.outputTokens : 0;
+    return Math.max(0, input + output);
 }
 
 export function clampTokenDetails(usedTokens: number, maxTokens: number): { usedTokens: number; maxTokens: number } {
@@ -71,14 +73,18 @@ const AUTOCOMPACT_BUFFER_TOKENS = 20_000
 const MAX_OUTPUT_RESERVE = 20_000
 
 export function getAutoCompactThreshold(maxTokens: number, maxOutputTokens = 8192): number {
-    const outputReserve = Math.min(maxOutputTokens, MAX_OUTPUT_RESERVE)
-    const effective = maxTokens - outputReserve
-    return effective - AUTOCOMPACT_BUFFER_TOKENS
+    if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
+        return Number.POSITIVE_INFINITY
+    }
+    const safeOutputTokens = Number.isFinite(maxOutputTokens) ? Math.max(0, maxOutputTokens) : 8192
+    const outputReserve = Math.min(safeOutputTokens, MAX_OUTPUT_RESERVE, Math.floor(maxTokens * 0.35))
+    const buffer = Math.min(AUTOCOMPACT_BUFFER_TOKENS, Math.floor(maxTokens * 0.2))
+    return Math.max(Math.floor(maxTokens * 0.5), maxTokens - outputReserve - buffer)
 }
 
-export function shouldTriggerCompaction(usedTokens: number, maxTokens: number, thresholdPercent?: number): boolean {
-    if (thresholdPercent !== undefined) {
-        return computeContextUsagePercent(usedTokens, maxTokens) >= thresholdPercent;
+export function shouldTriggerCompaction(usedTokens: number, maxTokens: number, maxOutputTokens = 8192): boolean {
+    if (!Number.isFinite(usedTokens) || !Number.isFinite(maxTokens) || maxTokens <= 0) {
+        return false
     }
-    return usedTokens >= getAutoCompactThreshold(maxTokens);
+    return usedTokens >= getAutoCompactThreshold(maxTokens, maxOutputTokens)
 }
