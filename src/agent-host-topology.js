@@ -30,7 +30,9 @@
 import * as acorn from 'acorn';
 
 export const TOPOLOGY_MARKER = '__byokAgentHostTopology';
-const ASSIGN_NEEDLE = 'this._agentHostEnabled=';
+// Cursor 3.13–3.29: `this._agentHostEnabled = RHS`
+// Cursor 3.30+:     `this._isGlass = ..., this._topologyEnabled = RHS` (isCursorAgentHostEnabled 读取 _topologyEnabled)
+const ASSIGN_NEEDLES = ['this._agentHostEnabled=', 'this._topologyEnabled='];
 
 function parseExpressionAt(source, offset, label, preserveParens = false) {
   try {
@@ -43,33 +45,46 @@ function parseExpressionAt(source, offset, label, preserveParens = false) {
   }
 }
 
+function findMatchedNeedles(source) {
+  const matches = [];
+  for (const needle of ASSIGN_NEEDLES) {
+    let pos = source.indexOf(needle);
+    while (pos !== -1) {
+      matches.push({ needle, at: pos });
+      pos = source.indexOf(needle, pos + needle.length);
+    }
+  }
+  return matches;
+}
+
 /** 该 bundle 是否带拓扑开关 (pre-3.13 无) */
 export function hasAgentHostTopology(source) {
-  return source.includes(ASSIGN_NEEDLE);
+  return ASSIGN_NEEDLES.some(needle => source.includes(needle));
 }
 
 export function isAgentHostTopologyGuarded(source) {
-  return source.includes(`${ASSIGN_NEEDLE}(/*${TOPOLOGY_MARKER}*/`);
+  return ASSIGN_NEEDLES.some(needle => source.includes(`${needle}(/*${TOPOLOGY_MARKER}*/`));
 }
 
 /**
  * 定位唯一赋值点的 RHS。多处赋值 / RHS 形态异常 → 抛错 (fail closed: 版本改写了判定, 需要更新 installer)。
- * @returns {{ start: number, end: number, rhs: string }}
+ * @returns {{ start: number, end: number, rhs: string, needle: string }}
  */
 export function locateTopologyRhs(source, label) {
-  const at = source.indexOf(ASSIGN_NEEDLE);
-  if (at === -1) throw new Error(`${label}: agent host topology assignment not found`);
-  if (source.indexOf(ASSIGN_NEEDLE, at + ASSIGN_NEEDLE.length) !== -1) {
-    throw new Error(`${label}: multiple agent host topology assignments (shape changed; installer needs update)`);
+  const matches = findMatchedNeedles(source);
+  if (matches.length === 0) throw new Error(`${label}: agent host topology assignment not found`);
+  if (matches.length > 1) {
+    throw new Error(`${label}: multiple agent host topology assignments (${matches.length}) (shape changed; installer needs update)`);
   }
-  const start = at + ASSIGN_NEEDLE.length;
+  const { needle, at } = matches[0];
+  const start = at + needle.length;
   const node = parseExpressionAt(source, start, label);
   const rhs = source.slice(start, node.end);
   // 压缩产物里 RHS 是几个局部变量的布尔组合; 过长或跨行说明定位偏了, 宁可不改
   if (!rhs || rhs.length > 200 || rhs.includes('\n')) {
     throw new Error(`${label}: agent host topology RHS looks wrong ("${rhs.slice(0, 60)}")`);
   }
-  return { start, end: node.end, rhs };
+  return { start, end: node.end, rhs, needle };
 }
 
 /**
