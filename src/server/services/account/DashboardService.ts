@@ -80,9 +80,8 @@ export default (router: ConnectRouter) => {
             }),
         }),
 
-        getEffectiveUserPlugins: async () => ({}),
-        // 插件市场 — 后续可考虑透传到官方 API 获取真实数据
-        listMarketplacePlugins: async () => ({ plugins: [] }),
+        // 插件 / 插件市场 (GetEffectiveUserPlugins, ListMarketplacePlugins) 不在 BYOK_REDIRECT,
+        // 透传官方获取真实数据 (Issue #28, 见 data/defaults.ts), 此处不再实现本地 stub
         // hasAutoSpillover: true → Settings 侧边栏显示 "Plan & Usage" (对齐官方)
         isOnNewPricing: async () => ({
             isOnNewPricing: true,
