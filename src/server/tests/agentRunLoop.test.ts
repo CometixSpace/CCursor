@@ -46,12 +46,16 @@ function todoWrite(id: string): ToolCall {
   }
 }
 
-async function* callTools(inputTokens: number, ...calls: ToolCall[]): AsyncGenerator<LLMStreamEvent> {
+/** 上报的输入用量: 数字即 inputTokens; 对象可另给 promptTokens (Anthropic 含缓存的完整 prompt 规模) */
+type ReportedInput = number | { inputTokens: number, promptTokens: number }
+
+async function* callTools(input: ReportedInput, ...calls: ToolCall[]): AsyncGenerator<LLMStreamEvent> {
   for (const call of calls) {
     yield { type: 'tool_use_start', id: call.id, name: call.name }
     yield { type: 'tool_use_done', id: call.id, arguments: JSON.stringify(call.input) }
   }
-  yield { type: 'done', stopReason: 'tool_use', usage: { inputTokens, outputTokens: 50 } }
+  const usage = typeof input === 'number' ? { inputTokens: input } : input
+  yield { type: 'done', stopReason: 'tool_use', usage: { ...usage, outputTokens: 50 } }
 }
 
 const TRIGGER_LOG = '[AGENT] auto-summarize: threshold exceeded, triggering inline compaction'
@@ -102,4 +106,52 @@ it('reserves the model\'s real output limit when deciding to compact', async () 
 
   expect(withDefaultOutput.triggeredRounds).toEqual([])
   expect(withLargeOutput.triggeredRounds).toEqual([1])
+})
+
+it('counts the tool results of the current round on top of the usage the model reported', async () => {
+  // 第二轮模型上报占用 150K, 离 171,808 的触发线还差两万多。这一轮 30 个工具结果各约 1K token ——
+  // 而全部消息的估算远小于 150K, 只取两者较大值的话占用纹丝不动, 不会触发。
+  const calls = Array.from({ length: 30 }, (_, i): ToolCall => ({
+    id: `call_${i}`,
+    name: 'TodoWrite',
+    input: { merge: false, todos: [{ id: String(i), content: 'x'.repeat(5_000), status: 'pending' }] },
+  }))
+
+  const { triggeredRounds } = await run('default-output', (attempt) => {
+    if (attempt === 1)
+      return callTools(1_000, todoWrite('call_first'))
+    return attempt === 2 ? callTools(150_000, ...calls) : reply('done')
+  })
+
+  expect(triggeredRounds).toEqual([1])
+})
+
+it('lets the usage the model reports bring an inflated estimate back down', async () => {
+  // 第一轮上报 100K, 60 个工具结果各约 1K token 叠上去, 估算到了 160K。第二轮模型上报 110K ——
+  // 以它为准再叠 15 个结果是 125K, 不触线; 只增不减的话是 160K 再叠 15K, 越过 171,808。
+  const calls = (count: number) => Array.from({ length: count }, (_, i): ToolCall => ({
+    id: `call_${count}_${i}`,
+    name: 'TodoWrite',
+    input: { merge: false, todos: [{ id: String(i), content: 'x'.repeat(4_100), status: 'pending' }] },
+  }))
+
+  const { triggeredRounds } = await run('default-output', (attempt) => {
+    if (attempt === 1)
+      return callTools(100_000, ...calls(60))
+    return attempt === 2 ? callTools(110_000, ...calls(15)) : reply('done')
+  })
+
+  expect(triggeredRounds).toEqual([])
+})
+
+it('takes the cache-inclusive prompt size as the reported usage (Anthropic cache hits)', async () => {
+  // Anthropic 命中缓存时 input_tokens 只剩未命中的零头 (这里是 0), 完整 prompt 规模在 promptTokens。
+  // 以 inputTokens > 0 判断 "有没有上报" 会把这一轮当成没上报, 占用停在第一轮的 1K。
+  const answer = (attempt: number) => attempt <= 2
+    ? callTools(attempt === 1 ? 1_000 : { inputTokens: 0, promptTokens: 165_000 }, todoWrite(`call_${attempt}`))
+    : reply('done')
+
+  const { triggeredRounds } = await run('large-output', answer)
+
+  expect(triggeredRounds).toEqual([1])
 })
