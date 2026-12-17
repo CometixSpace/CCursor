@@ -95,6 +95,8 @@ it('usage helpers accumulate totals and estimate context tokens for checkpointin
     cacheWriteTokens: 20,
   })
   expect(estimateContextTokens({ inputTokens: 1200, outputTokens: 300 })).toBe(1500)
+  // Anthropic: input_tokens 不含缓存, 适配器给出 promptTokens = input + cache_read + cache_creation
+  expect(estimateContextTokens({ inputTokens: 900, outputTokens: 300, cacheReadTokens: 150_000, cacheWriteTokens: 2_000, promptTokens: 152_900 })).toBe(153_200)
   expect(clampTokenDetails(2500, 2000)).toEqual({ usedTokens: 2000, maxTokens: 2000 })
   expect(computeContextUsagePercent(1800, 2000)).toBe(90)
   expect(shouldTriggerCompaction(1800, 2000)).toBe(true)

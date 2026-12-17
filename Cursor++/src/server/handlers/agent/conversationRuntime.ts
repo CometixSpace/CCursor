@@ -17,12 +17,12 @@ import { buildMessages, workspaceUris } from './protocol'
 import { checkpoint, editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summary, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
 import { buildSummaryUserMessage, SUMMARY_SYSTEM_PROMPT } from './summaryPrompt'
 import { finalizeTaskResult, launchTaskTool, runToolCall, type TaskLaunchContext } from './toolRuntime'
-import { awaitExecResultAndClose, waitForPromiseWithHeartbeat } from './wait'
+import { awaitExecResultAndClose, STREAM_IDLE_TICK, waitForPromiseWithHeartbeat, withIdleTicks } from './wait'
 import { restoreBlobMessageToLLMMessage } from './transcript'
 import { ActiveTurnTracker, createCurrentTurnUserMessageBlob, readTurnBaseline } from './turnTracker'
 import { contextualizeDynamicMetaTools, partitionCursorBuiltinTools, shouldEnableBuiltinDynamicProfile } from './dynamicTools'
 import { contextualizeSubagentTools } from './subagentCatalog'
-import { addUsage, clampTokenDetails, emptyUsageTotals, estimateContextTokens, getAutoCompactThreshold, shouldTriggerCompaction } from './usage'
+import { addUsage, autoCompactFailuresAfterSuccess, clampTokenDetails, emptyUsageTotals, estimateContextTokens, getAutoCompactThreshold, shouldTriggerCompaction } from './usage'
 import { isAgentRunAbortedError, throwIfSessionCancelled } from './wait'
 import { isSessionCancelled } from './session'
 import { makeProviderError, makeToolError } from '../errors'
@@ -565,7 +565,12 @@ async function* performInlineAutoSummarize(params: {
       ],
     })
 
-    for await (const event of llmStream) {
+    // 首 token 前 / 推理期 SSE 静默会被客户端 stall detector 判死: 空闲时补发 heartbeat
+    for await (const event of withIdleTicks(llmStream)) {
+      if (event === STREAM_IDLE_TICK) {
+        yield heartbeat()
+        continue
+      }
       if (event.type === 'text_delta') {
         summaryText += event.text
         yield summary(event.text)
@@ -1409,13 +1414,20 @@ export async function* handleConversationRun(
           blobIds = []
           blobCounter = 0
           nextBlobbedMessageIndex = messages.length
-          autoCompactConsecutiveFailures = 0 // 成功后重置
+          // 压缩后仍在触发线以上视为无效压缩, 计入熔断 (见 autoCompactFailuresAfterSuccess)
+          autoCompactConsecutiveFailures = autoCompactFailuresAfterSuccess(autoCompactConsecutiveFailures, usedTokensEstimate, contextTokenLimit)
+          const stillOverThreshold = autoCompactConsecutiveFailures > 0
 
           logger.info({
             conversationId: parsed.conversationId,
             newMessageCount: messages.length,
             newUsedTokens: usedTokensEstimate,
-          }, '[AGENT] auto-summarize: state replaced, continuing agent loop')
+            ...(stillOverThreshold
+              ? { stillOverThreshold, consecutiveFailures: autoCompactConsecutiveFailures, maxFailures: MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES }
+              : {}),
+          }, stillOverThreshold
+            ? '[AGENT] auto-summarize: state replaced but still over threshold, counted as ineffective'
+            : '[AGENT] auto-summarize: state replaced, continuing agent loop')
         } else {
           autoCompactConsecutiveFailures++
           logger.warn({

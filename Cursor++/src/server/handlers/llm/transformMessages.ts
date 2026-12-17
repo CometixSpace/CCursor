@@ -428,11 +428,25 @@ function sanitizeUnsupportedHistoricalTools(
       sanitizedContent.push(block)
     }
 
-    result.push({ ...msg, content: sanitizedContent })
-
-    if (unsupportedIds.size === 0)
+    if (unsupportedIds.size === 0) {
+      result.push({ ...msg, content: sanitizedContent })
       continue
+    }
 
+    // 降级产生的是 text 块: Anthropic 契约要求 tool_use 之后不得再有非 tool_use 块 (发送前断言即抛错),
+    // 把非 tool_use 块按原相对顺序统一提到 tool_use 之前 (thinking 仍在最前)
+    result.push({
+      ...msg,
+      content: [
+        ...sanitizedContent.filter(block => block.type !== 'tool_use'),
+        ...sanitizedContent.filter(block => block.type === 'tool_use'),
+      ],
+    })
+
+    // 被保留的 tool 结果必须紧跟 assistant: 降级说明是 user 消息, 若插在它们之前,
+    // compileCanonicalForAnthropic 会给保留的 tool_use 补 "No result provided", 真实结果被当孤儿文本化丢弃。
+    // 先输出保留的 tool 消息, 降级说明统一追加在其后。
+    const downgradedNotes: LLMMessage[] = []
     let nextIndex = i + 1
     while (nextIndex < messages.length && messages[nextIndex].role === 'tool') {
       const toolMessage = messages[nextIndex]
@@ -441,7 +455,7 @@ function sanitizeUnsupportedHistoricalTools(
         const note = textifyToolMessage(toolMessage)
         if (note) {
           diagnostics && diagnostics.unsupportedToolResultsDowngraded++
-          result.push(note)
+          downgradedNotes.push(note)
         }
       }
       else {
@@ -449,6 +463,7 @@ function sanitizeUnsupportedHistoricalTools(
       }
       nextIndex++
     }
+    result.push(...downgradedNotes)
 
     i = nextIndex - 1
   }

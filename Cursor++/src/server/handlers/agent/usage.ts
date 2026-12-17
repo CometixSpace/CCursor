@@ -28,12 +28,12 @@ export function addUsage(totals: UsageTotals, usage: LLMUsage): UsageTotals {
 /**
  * 近似当前会话上下文占用。
  *
- * inputTokens 代表本轮完整 prompt 规模(含全部历史消息), 是最准确的上下文大小信号。
+ * promptTokens (缺省为 inputTokens) 代表本轮完整 prompt 规模(含全部历史消息与缓存部分), 是最准确的上下文大小信号。
  * outputTokens 代表本轮新增 assistant 内容, 下一轮会被加入 prompt。
- * 两者相加 ≈ 下一轮的预期 inputTokens, 作为"下一轮上下文压力"的近似。
+ * 两者相加 ≈ 下一轮的预期 prompt 规模, 作为"下一轮上下文压力"的近似。
  */
 export function estimateContextTokens(usage: LLMUsage): number {
-    return Math.max(0, usage.inputTokens + usage.outputTokens);
+    return Math.max(0, (usage.promptTokens ?? usage.inputTokens) + usage.outputTokens);
 }
 
 export function clampTokenDetails(usedTokens: number, maxTokens: number): { usedTokens: number; maxTokens: number } {
@@ -76,7 +76,21 @@ export function getAutoCompactThreshold(maxTokens: number, maxOutputTokens = 819
     return effective - AUTOCOMPACT_BUFFER_TOKENS
 }
 
+/**
+ * 一次自动压缩"成功"返回后的熔断计数。
+ *
+ * 压缩后仍在触发线以上 = 无效压缩 (如尾窗里钉着巨型工具结果), 计入熔断; 降到线下才清零。
+ * 若一律清零, 下一轮会再次触发、再次"成功", 每轮都多一次摘要调用且熔断永不生效。
+ */
+export function autoCompactFailuresAfterSuccess(previousFailures: number, usedTokensAfter: number, maxTokens: number): number {
+    return shouldTriggerCompaction(usedTokensAfter, maxTokens) ? previousFailures + 1 : 0;
+}
+
 export function shouldTriggerCompaction(usedTokens: number, maxTokens: number, thresholdPercent?: number): boolean {
+    // 上下文上限未知 (providers.json 缺 contextTokenLimit → mapper 兜底 0) 时阈值为负, 会每轮都触发压缩;
+    // 配置页保存时强制必填, 这里防御手工编辑的配置
+    if (!(maxTokens > 0))
+        return false;
     if (thresholdPercent !== undefined) {
         return computeContextUsagePercent(usedTokens, maxTokens) >= thresholdPercent;
     }

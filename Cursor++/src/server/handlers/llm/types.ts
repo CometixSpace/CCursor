@@ -47,6 +47,15 @@ export interface LLMUsage {
   outputTokens: number
   cacheReadTokens?: number
   cacheWriteTokens?: number
+  /**
+   * 本轮完整 prompt 规模 (含缓存命中 / 写入部分), 用于上下文估算; 缺省时等于 inputTokens。
+   *
+   * 各 provider 的 inputTokens 口径不同: OpenAI prompt_tokens / Responses input_tokens /
+   * Gemini promptTokenCount 已含缓存; Anthropic input_tokens 不含 cache_read / cache_creation ——
+   * 开启 prompt cache 后大部分输入计在缓存字段里。inputTokens 保持 provider 原始口径
+   * (原样透传给客户端 turnEnded → hooks), 只有口径不同的适配器需要填写此字段。
+   */
+  promptTokens?: number
 }
 
 /** 统一的 streaming 请求参数 */

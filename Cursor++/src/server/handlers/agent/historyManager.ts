@@ -221,7 +221,11 @@ export function repairHistoryEntries(entries: HistoryEntry[]): HistoryEntry[] {
     entryCount: entries.length,
     inputBlobIds: entries.length,
   })
-  return materializeHistoryEntries(repaired)
+  // repair 对未改动的消息保持对象引用: 直接沿用原条目 (blobId + raw), 只重新编码被改动 / 合成的消息。
+  // LLMMessage 不携带 message 级 providerOptions, 若全部重新编码, raw 里的 cursor.isSummary 标记会丢,
+  // 旧摘要随后被 createCompactionArtifacts 当普通历史重复归档; 客户端已持有的 blob ID 也会无谓变化。
+  const originalByMessage = new Map(entries.map(entry => [entry.message, entry]))
+  return repaired.map(message => originalByMessage.get(message) ?? materializeHistoryEntries([message])[0])
 }
 
 export function* rebuildConversationHistory(params: {

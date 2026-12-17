@@ -202,6 +202,8 @@ export class AnthropicProvider implements LLMProvider {
             usage: {
                 inputTokens: finalMessage.usage.input_tokens,
                 outputTokens: finalMessage.usage.output_tokens,
+                // input_tokens 不含缓存部分, 完整 prompt 规模需加回 (见 LLMUsage.promptTokens)
+                promptTokens: finalMessage.usage.input_tokens + cacheRead + cacheWrite,
                 cacheReadTokens: cacheRead || undefined,
                 cacheWriteTokens: cacheWrite || undefined,
             },
