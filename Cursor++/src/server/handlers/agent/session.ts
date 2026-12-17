@@ -184,21 +184,26 @@ export function getOrCreateSession(requestId: string): AgentSession {
     return session;
 }
 
-/** BidiAppend 调用时，将消息推入 session 队列 */
-export function appendMessage(requestId: string, data: string): void {
+/** BidiAppend 调用时，将消息推入 session 队列 (兼容 hex string 与 3.29+ dataBinary bytes) */
+export function appendMessage(requestId: string, data: string | Uint8Array): void {
     const session = getOrCreateSession(requestId);
+    const encoding = typeof data === 'string' ? 'hex' : 'binary';
 
-    // data 是 proto string 类型，实际承载的是 protobuf binary 的 hex 字符串表示。
-    // "0ad88200a00012..." → hex decode → protobuf bytes
+    // Cursor <=3.28 通过 BidiAppendRequest.data (field #1, string) 发送 protobuf binary 的 hex 编码;
+    // Cursor >=3.29 默认开启二进制编码, 改由 BidiAppendRequest.data_binary (field #4, bytes) 直接传原始字节。
     try {
-        const bytes = Buffer.from(data, 'hex');
+        const bytes = typeof data === 'string' ? Buffer.from(data, 'hex') : data;
+        if (bytes.length === 0) {
+            logger.warn({ requestId, encoding, dataLen: data.length }, '[SESSION] appendMessage empty payload');
+            return;
+        }
         const clientMsg = fromBinary(AgentClientMessageSchema, bytes);
         const json = toJson(AgentClientMessageSchema, clientMsg) as Record<string, unknown>;
         const keys = Object.keys(json);
-        logger.info({ requestId, keys, protoBytes: bytes.length }, '[SESSION] appendMessage');
+        logger.info({ requestId, keys, encoding, protoBytes: bytes.length }, '[SESSION] appendMessage');
         ingestSessionMessage(session, json);
     } catch (e) {
-        logger.warn({ requestId, dataLen: data.length, error: (e as Error).message }, '[SESSION] proto decode failed');
+        logger.warn({ requestId, encoding, dataLen: data.length, error: (e as Error).message }, '[SESSION] proto decode failed');
     }
 }
 
