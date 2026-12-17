@@ -30,7 +30,7 @@ const CONNECT_ROUTE = '{runtime:"connect",reason:"byok-connect-routed",dispositi
 
 function parseBundle(source, label) {
   try {
-    return acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' });
+    return acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
   }
   catch (error) {
     throw new Error(`${label} JavaScript parse failed: ${error.message}`);

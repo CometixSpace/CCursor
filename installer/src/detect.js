@@ -1,22 +1,30 @@
 /**
- * 定位 Cursor 安装路径 — 跨平台支持
+ * 定位 Cursor 安装路径 — 跨平台支持（含 Cursor 3.32+ Grok Build 更名后的 macOS 路径）
  *
  * macOS:
  *   /Applications/Cursor.app/Contents/Resources/app
  *   ~/Applications/Cursor.app/Contents/Resources/app
+ *   /Applications/Grok Build.app/Contents/Resources/app
+ *   ~/Applications/Grok Build.app/Contents/Resources/app
+ *   (更名后新安装落在 Grok Build.app; 原地升级的老安装通常仍是 Cursor.app)
  *
  * Linux:
  *   /opt/Cursor/resources/app
+ *   /opt/cursor/resources/app
  *   /usr/share/cursor/resources/app
+ *   /usr/lib/cursor/resources/app
  *   ~/.local/share/cursor/resources/app
+ *   (更名后 deb 包名仍为 cursor, 安装目录不变)
  *
  * Windows (per-user install):
  *   %LOCALAPPDATA%\Programs\cursor\resources\app
  *   %LOCALAPPDATA%\Programs\Cursor\resources\app
  *
- * Windows (system-wide install):
+ * Windows (system-wide install / Scoop):
  *   %ProgramFiles%\Cursor\resources\app
  *   %ProgramFiles(x86)%\Cursor\resources\app
+ *   ~\scoop\apps\cursor\current\resources\app
+ *   (更名后安装目录与 Cursor.exe 均不变)
  *
  * 环境变量覆盖:
  *   CCURSOR_CURSOR_ROOT=/path/to/cursor/app   —— 绝对路径指向 resources/app 目录
@@ -34,6 +42,9 @@ function getCandidateRoots() {
       return [
         '/Applications/Cursor.app/Contents/Resources/app',
         join(home, 'Applications/Cursor.app/Contents/Resources/app'),
+        // Cursor 3.32+ (Grok Build rebrand)
+        '/Applications/Grok Build.app/Contents/Resources/app',
+        join(home, 'Applications/Grok Build.app/Contents/Resources/app'),
       ];
 
     case 'linux':
@@ -99,6 +110,7 @@ function buildPaths(appRoot) {
     alwaysLocalMain: join(appRoot, 'extensions', 'cursor-always-local', 'dist', 'main.js'),
     agentHostDist: join(appRoot, 'extensions', 'cursor-agent-host', 'dist'),
     agentHostMain: join(appRoot, 'extensions', 'cursor-agent-host', 'dist', 'main.js'),
+    agentHostDaemonBin: join(appRoot, 'extensions', 'cursor-agent-host', 'dist', 'agent-host-daemon', 'dist', 'bin', 'daemon.cjs'),
     agentHostPackageJson: join(appRoot, 'extensions', 'cursor-agent-host', 'package.json'),
     alwaysLocalSingletonJs: join(appRoot, 'out', 'vs', 'code', 'electron-utility', 'alwaysLocalSingleton', 'alwaysLocalSingletonMain.js'),
     extensionHostJs: getExtensionHostPath(appRoot),
