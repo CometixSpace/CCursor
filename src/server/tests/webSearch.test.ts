@@ -114,6 +114,22 @@ describe('串行', () => {
   })
 })
 
+describe('firecrawl', () => {
+  const firecrawlData = { data: [{ title: 'F', url: 'https://f.example/1', description: '' }] }
+
+  it('搜索使用条目上的自托管 baseUrl (去掉末尾斜杠)', async () => {
+    routes['https://fc.internal:3002/'] = () => json(firecrawlData)
+    await performWebSearch('q', config([provider('firecrawl', { baseUrl: 'https://fc.internal:3002/' })], false))
+    expect(calls[0].url).toBe('https://fc.internal:3002/v1/search')
+  })
+
+  it('未配置 baseUrl 时使用官方地址', async () => {
+    routes['https://api.firecrawl.dev/'] = () => json(firecrawlData)
+    await performWebSearch('q', config([provider('firecrawl', { baseUrl: '' })], false))
+    expect(calls[0].url).toBe('https://api.firecrawl.dev/v1/search')
+  })
+})
+
 describe('duckduckgo', () => {
   const ddgOnly = config([], false)
 

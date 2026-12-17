@@ -106,6 +106,16 @@ export function initApp(Alpine: AlpineType) {
       if (p)
         p.apiKey = key
     },
+    getSearchProviderBaseUrl(type: string): string {
+      return this.webTools?.search?.providers?.find((p: any) => p.type === type)?.baseUrl ?? ''
+    },
+    setSearchProviderBaseUrl(type: string, baseUrl: string) {
+      if (!this.webTools?.search)
+        return
+      const p = this.webTools.search.providers.find((x: any) => x.type === type)
+      if (p)
+        p.baseUrl = baseUrl
+    },
     setSearchOption(key: string, value: any) {
       if (this.webTools?.search)
         (this.webTools.search as any)[key] = value

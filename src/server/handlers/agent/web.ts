@@ -363,7 +363,7 @@ async function searchWithProvider(provider: SearchProviderEntry, searchTerm: str
     case 'tavily': return searchTavily(provider.apiKey!, searchTerm, max)
     case 'brave': return searchBrave(provider.apiKey!, searchTerm, max)
     case 'jina': return searchJina(provider.apiKey || '', searchTerm, max)
-    case 'firecrawl': return searchFirecrawl(provider.apiKey!, searchTerm, max)
+    case 'firecrawl': return searchFirecrawl(provider.apiKey!, searchTerm, max, provider.baseUrl)
     default: throw new Error(`unknown search provider: ${provider.type}`)
   }
 }
