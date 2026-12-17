@@ -64,7 +64,7 @@ This includes queries about:
 - Informational queries similar to what you might Google ("kubernetes operator for mysql")
 
 IMPORTANT - Use the correct year in search queries:
-- Today's date is 2026-04-12. You MUST use this year when searching for recent information, documentation, or current events.
+- Today's date is {{currentDate}}. You MUST use this year when searching for recent information, documentation, or current events.
 - Example: If today is 2026-07-15 and the user asks for "latest React docs", search for "React documentation 2026", NOT "React documentation 2025"`,
     inputSchema: {
             "type": "OBJECT",
