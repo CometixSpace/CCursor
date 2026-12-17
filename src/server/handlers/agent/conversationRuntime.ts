@@ -1382,14 +1382,15 @@ export async function* handleConversationRun(
       // 链路①: 服务端 Agent Run 内自动 summarize
       // 每轮都检查——超阈值就触发 compaction,可重复触发,连续失败 3 次才熔断
       // (对齐 Claude Code autoCompactIfNeeded 的 consecutiveFailures 熔断机制)
+      // 输出预留按模型实际的 maxOutputTokens 算: 它会原样作为 max_tokens 发给 provider
       if (autoCompactConsecutiveFailures < MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES
-        && shouldTriggerCompaction(usedTokensEstimate, contextTokenLimit)) {
+        && shouldTriggerCompaction(usedTokensEstimate, contextTokenLimit, { maxOutputTokens: route.maxOutputTokens })) {
         logger.info({
           conversationId: parsed.conversationId,
           round,
           usedTokensEstimate,
           contextTokenLimit,
-          threshold: getAutoCompactThreshold(contextTokenLimit),
+          threshold: getAutoCompactThreshold(contextTokenLimit, route.maxOutputTokens),
           consecutiveFailures: autoCompactConsecutiveFailures,
         }, '[AGENT] auto-summarize: threshold exceeded, triggering inline compaction')
 
@@ -1415,7 +1416,7 @@ export async function* handleConversationRun(
           blobCounter = 0
           nextBlobbedMessageIndex = messages.length
           // 压缩后仍在触发线以上视为无效压缩, 计入熔断 (见 autoCompactFailuresAfterSuccess)
-          autoCompactConsecutiveFailures = autoCompactFailuresAfterSuccess(autoCompactConsecutiveFailures, usedTokensEstimate, contextTokenLimit)
+          autoCompactConsecutiveFailures = autoCompactFailuresAfterSuccess(autoCompactConsecutiveFailures, usedTokensEstimate, contextTokenLimit, route.maxOutputTokens)
           const stillOverThreshold = autoCompactConsecutiveFailures > 0
 
           logger.info({
