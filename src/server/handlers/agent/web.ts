@@ -200,11 +200,24 @@ function stripTags(html: string): string {
 function decodeDuckDuckGoHref(href: string): string {
   try {
     const u = new URL(href, 'https://duckduckgo.com')
+    // searchParams.get 已解码 uddg; 再 decodeURIComponent 会把目标 URL 自身的转义 (%26 / %2F) 二次解开
     const uddg = u.searchParams.get('uddg')
-    return uddg ? decodeURIComponent(uddg) : u.toString()
+    return uddg || u.toString()
   }
   catch {
     return href
+  }
+}
+
+const DDG_INTERNAL_HOST = /(?:^|\.)(?:duckduckgo\.com|duck\.com)$/i
+
+/** DDG 站内链接 (导航 / 设置 / 广告跳转 y.js) 不是搜索结果; 解析不了的也不要 */
+function isDuckDuckGoInternal(url: string): boolean {
+  try {
+    return DDG_INTERNAL_HOST.test(new URL(url).hostname)
+  }
+  catch {
+    return true
   }
 }
 
@@ -219,10 +232,14 @@ async function searchDuckDuckGo(searchTerm: string, max: number): Promise<Search
   const response = await fetch(searchUrl, {
     headers: { 'user-agent': USER_AGENT, 'accept': 'text/html' },
     redirect: 'follow',
+    signal: AbortSignal.timeout(15_000),
   })
   if (!response.ok)
     throw new Error(`DDG search failed: ${response.status}`)
   const html = await response.text()
+  // 机器人验证页没有结果, 下面的兜底会把验证页上的链接当成结果 —— 直接报错
+  if (/anomaly-modal|challenge-form/i.test(html))
+    throw new Error('DDG search failed: challenge page')
   const refs: SearchRef[] = []
   const regex = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]{0,1200}?(?:<a[^>]+class="result__snippet"[^>]*>|<div[^>]+class="result__snippet"[^>]*>)([\s\S]*?)(?:<\/a>|<\/div>)/gi
   let match: RegExpExecArray | null
@@ -230,7 +247,8 @@ async function searchDuckDuckGo(searchTerm: string, max: number): Promise<Search
     const href = decodeDuckDuckGoHref(match[1])
     const title = stripTags(match[2])
     const chunk = stripTags(match[3]).slice(0, 400)
-    if (title && href)
+    // 广告结果同样用 result__a, 但跳转到站内 y.js
+    if (title && href && !isDuckDuckGoInternal(href))
       refs.push({ title, url: href, chunk })
   }
   if (refs.length === 0) {
@@ -238,7 +256,7 @@ async function searchDuckDuckGo(searchTerm: string, max: number): Promise<Search
     while ((match = fallback.exec(html)) && refs.length < max) {
       const href = decodeDuckDuckGoHref(match[1])
       const title = stripTags(match[2])
-      if (href.startsWith('http') && title && title.length >= 3)
+      if (href.startsWith('http') && !isDuckDuckGoInternal(href) && title && title.length >= 3)
         refs.push({ title, url: href, chunk: '' })
     }
   }
@@ -371,6 +389,40 @@ function deduplicateResults(results: SearchRef[], max: number): SearchRef[] {
   return deduped
 }
 
+/**
+ * 并行结果按名次轮流交错: 各引擎的第 1 条, 再各引擎的第 2 条……
+ * 按引擎顺序直接拼接时, 去重截断到 maxResults 会让排在前面的引擎占满名额, 其余引擎的结果全部丢弃。
+ */
+function interleaveByRank(lists: SearchRef[][]): SearchRef[] {
+  const out: SearchRef[] = []
+  const longest = Math.max(0, ...lists.map(list => list.length))
+  for (let rank = 0; rank < longest; rank++) {
+    for (const list of lists) {
+      if (rank < list.length)
+        out.push(list[rank])
+    }
+  }
+  return out
+}
+
+/** 所有可用引擎都失败: 抛出汇总错误, 由工具结果如实告诉模型, 不能伪装成「没有搜到」 */
+function allProvidersFailed(failures: string[]): Error {
+  return new Error(`All search providers failed — ${failures.join('; ')}`)
+}
+
+/** 启用的引擎都失败后回退 DDG (未启用 DDG 时); DDG 也失败则抛汇总错误 */
+async function fallbackToDuckDuckGo(enabled: SearchProviderEntry[], failures: string[], searchTerm: string, max: number): Promise<SearchRef[]> {
+  if (enabled.some(p => p.type === 'duckduckgo'))
+    throw allProvidersFailed(failures)
+  logger.warn({ failures }, '[WEB] all enabled search providers failed, fallback to DDG')
+  try {
+    return await searchDuckDuckGo(searchTerm, max)
+  }
+  catch (e) {
+    throw allProvidersFailed([...failures, `duckduckgo: ${(e as Error).message}`])
+  }
+}
+
 export async function performWebSearch(searchTerm: string, config?: WebToolsConfig['search']): Promise<SearchRef[]> {
   const cfg = config ?? getSearchConfig()
   const enabled = cfg.providers.filter(p => p.enabled && (p.type === 'duckduckgo' || p.apiKey))
@@ -378,30 +430,41 @@ export async function performWebSearch(searchTerm: string, config?: WebToolsConf
     return searchDuckDuckGo(searchTerm, cfg.maxResults)
   }
 
+  const failures: string[] = []
+
   if (cfg.parallel && enabled.length > 1) {
     const settled = await Promise.allSettled(
       enabled.map(p => searchWithProvider(p, searchTerm, cfg.maxResults)),
     )
-    const merged: SearchRef[] = []
-    for (const r of settled) {
-      if (r.status === 'fulfilled')
-        merged.push(...r.value)
-      else
-        logger.warn({ error: r.reason?.message }, '[WEB] parallel search provider failed')
-    }
+    const lists: SearchRef[][] = []
+    settled.forEach((r, i) => {
+      if (r.status === 'fulfilled') {
+        lists.push(r.value)
+      }
+      else {
+        failures.push(`${enabled[i].type}: ${r.reason?.message}`)
+        logger.warn({ provider: enabled[i].type, error: r.reason?.message }, '[WEB] parallel search provider failed')
+      }
+    })
+    if (lists.length === 0)
+      return fallbackToDuckDuckGo(enabled, failures, searchTerm, cfg.maxResults)
+    const merged = interleaveByRank(lists)
     const deduped = deduplicateResults(merged, cfg.maxResults)
-    logger.info({ searchTerm, providers: enabled.length, total: merged.length, deduped: deduped.length }, '[WEB] parallel search completed')
+    logger.info({ searchTerm, providers: enabled.length, failed: failures.length, total: merged.length, deduped: deduped.length }, '[WEB] parallel search completed')
     return deduped
   }
 
-  const provider = enabled[0]
-  try {
-    const results = await searchWithProvider(provider, searchTerm, cfg.maxResults)
-    logger.info({ searchTerm, provider: provider.type, results: results.length }, '[WEB] search completed')
-    return results
+  // 串行: 按配置顺序逐个尝试已启用的引擎, 前一个失败再试下一个
+  for (const provider of enabled) {
+    try {
+      const results = await searchWithProvider(provider, searchTerm, cfg.maxResults)
+      logger.info({ searchTerm, provider: provider.type, results: results.length }, '[WEB] search completed')
+      return results
+    }
+    catch (e) {
+      failures.push(`${provider.type}: ${(e as Error).message}`)
+      logger.warn({ provider: provider.type, error: (e as Error).message }, '[WEB] search provider failed')
+    }
   }
-  catch (e) {
-    logger.warn({ provider: provider.type, error: (e as Error).message }, '[WEB] primary search failed, fallback to DDG')
-    return searchDuckDuckGo(searchTerm, cfg.maxResults)
-  }
+  return fallbackToDuckDuckGo(enabled, failures, searchTerm, cfg.maxResults)
 }
