@@ -297,6 +297,8 @@ export interface SearchProviderEntry {
   type: SearchProviderType
   enabled: boolean
   apiKey?: string
+  /** 仅 firecrawl: 自托管实例地址, 缺省 https://api.firecrawl.dev */
+  baseUrl?: string
 }
 
 export type FetchProviderType = 'builtin' | 'jina' | 'firecrawl'

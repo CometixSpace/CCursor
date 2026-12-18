@@ -12,6 +12,7 @@ import { cacheBlob, getCachedBlob } from './blobStore'
 import { emitFinalCheckpoint, emitRollingCheckpoint } from './checkpointManager'
 import { ContextTokenTracker } from './tokenCounter'
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy'
+import { buildDeterministicSummaryText, computeDeterministicFallbackMaxChars } from './deterministicSummary'
 import { extractPlainTextContent, flushMessageBlobs, hydrateHistoryEntries, rebuildConversationHistory, repairHistoryEntries, sendAndCacheBlob } from './historyManager'
 import { buildMessages, workspaceUris } from './protocol'
 import { checkpoint, editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summary, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
@@ -28,7 +29,6 @@ import { isSessionCancelled } from './session'
 import { makeProviderError, makeToolError } from '../errors'
 import { createRepairDiagnostics, hasRepairMutations, repairConversationHistory } from '../llm/transformMessages'
 
-const LEADING_DASH_RE = /^-\s*/
 
 const EDIT_TOOL_NAMES = new Set(['ApplyPatch', 'Edit', 'Write', 'EditNotebook'])
 
@@ -527,7 +527,22 @@ async function* performInlineAutoSummarize(params: {
 } | null> {
   const { parsed, allBlobIds, summaryArchiveIds, usedTokensEstimate, contextTokenLimit, route } = params
 
-  const historyEntries = repairHistoryEntries(hydrateHistoryEntries(allBlobIds))
+  const hydratedHistoryEntries = hydrateHistoryEntries(allBlobIds)
+  // 有历史 blob 取不到 (缓存缺失 / 解码失败) 时不能压缩: 缺失的部分不在 summarizeEntries 里,
+  // 压缩后的新 root 不再引用它们, 等于永久丢掉。与手动 /summarize 的 missingHistoryBlobs 防护一致;
+  // 返回 null 计入熔断 (缺失不会自愈, 每轮重试同样跳过)
+  const missingHistoryBlobs = allBlobIds.length - hydratedHistoryEntries.length
+  if (missingHistoryBlobs > 0) {
+    logger.warn({
+      conversationId: parsed.conversationId,
+      requestedBlobs: allBlobIds.length,
+      resolvedBlobs: hydratedHistoryEntries.length,
+      missingHistoryBlobs,
+    }, '[AGENT] auto-summarize: skipped due to incomplete history')
+    return null
+  }
+
+  const historyEntries = repairHistoryEntries(hydratedHistoryEntries)
   if (historyEntries.length === 0)
     return null
 
@@ -555,7 +570,10 @@ async function* performInlineAutoSummarize(params: {
     .join('\n\n')
 
   let summaryText = ''
+  let summaryFailure: string | undefined
   try {
+    // 1M 窗口的摘要输入可远超 200K: 不带 context-1m beta 会被 API 以超长拒绝, 压缩必然失败
+    const summaryBetas = route.summaryAnthropicBetas(contextTokenLimit)
     const llmStream = route.provider.stream({
       model: route.model,
       thinking: false,
@@ -563,6 +581,7 @@ async function* performInlineAutoSummarize(params: {
         { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
         { role: 'user', content: buildSummaryUserMessage(summarySourceText) },
       ],
+      ...(summaryBetas ? { anthropicBetas: summaryBetas } : {}),
     })
 
     // 首 token 前 / 推理期 SSE 静默会被客户端 stall detector 判死: 空闲时补发 heartbeat
@@ -578,22 +597,37 @@ async function* performInlineAutoSummarize(params: {
     }
   }
   catch (error) {
-    logger.warn({ error: (error as Error).message }, '[AGENT] auto-summarize: LLM failed, using local fallback')
+    // 取消 / 中止不降级 (官方 shouldUseDeterministicFallback): 保留压缩前的历史
+    if (isAgentRunAbortedError(error)) {
+      logger.info({ conversationId: parsed.conversationId }, '[AGENT] auto-summarize: aborted, keeping the pre-summary context')
+      yield summaryCompleted('Compaction cancelled; history preserved.')
+      return null
+    }
+    summaryFailure = (error as Error).message
+    logger.warn({ error: summaryFailure }, '[AGENT] auto-summarize: LLM failed, using deterministic fallback')
   }
 
   summaryText = summaryText.trim()
   if (!summaryText) {
-    summaryText = summarySourceText
-      .split('\n')
-      .map(line => line.trim())
-      .filter(Boolean)
-      .slice(0, 12)
-      .map(line => `- ${line.replace(LEADING_DASH_RE, '')}`)
-      .join('\n')
-      .slice(0, 4000)
-  }
-  if (!summaryText) {
-    summaryText = '- Prior conversation compacted.'
+    // 摘要出错或为空 (官方 NoSummaryResponseError 同样算出错) → 确定性降级, 照常完成压缩 (见 deterministicSummary.ts)
+    const maxChars = computeDeterministicFallbackMaxChars(contextTokenLimit)
+    const fallback = buildDeterministicSummaryText(compactionPlan.summarizeEntries.map(entry => entry.message), { maxChars })
+    if (!fallback) {
+      // 官方: 预算内一条都放不下 → 占位摘要, 拒绝持久化, 保留压缩前的上下文
+      logger.error({ conversationId: parsed.conversationId, maxChars, error: summaryFailure ?? 'empty summary' }, '[AGENT] auto-summarize: deterministic fallback could not fit within budget, keeping the pre-summary context')
+      yield summaryCompleted('Compaction failed; history preserved.')
+      return null
+    }
+    logger.info({
+      conversationId: parsed.conversationId,
+      error: summaryFailure ?? 'empty summary',
+      maxChars,
+      fallbackTextLength: fallback.text.length,
+      fullyPreservedMessageCount: fallback.fullyPreservedMessageCount,
+      truncatedCount: fallback.truncatedCount,
+      droppedCount: fallback.droppedCount,
+    }, '[AGENT] auto-summarize: deterministic fallback produced summary')
+    summaryText = fallback.text
   }
 
   const artifacts = createCompactionArtifacts({
@@ -1157,7 +1191,11 @@ export async function* handleConversationRun(
               currentText,
             }))
             Object.assign(usageTotals, addUsage(usageTotals, event.usage))
-            usedTokensEstimate = Math.max(usedTokensEstimate, estimateContextTokens(event.usage))
+            // 模型上报的是这一轮的真实占用, 有就以它为准 —— 之前的估算偏高时也由它拉回来。
+            // 有的中转不回传 usage (全是 0), 那就保留已有的估算。
+            // 判断口径与 estimateContextTokens 一致: Anthropic 看含缓存的 promptTokens, 命中缓存时 inputTokens 只是零头
+            if ((event.usage.promptTokens ?? event.usage.inputTokens) > 0)
+              usedTokensEstimate = estimateContextTokens(event.usage)
             break
         }
       }, undefined, (event) => {
@@ -1227,6 +1265,7 @@ export async function* handleConversationRun(
 
       const roundContext = route.createRoundContext()
       const roundImageBlocks: LLMContentBlock[] = []
+      const messageCountBeforeTools = messages.length
 
       // ── Phase 1: 批量发送 Task tool 的 started + exec（不等待结果） ──
       const taskLaunches: TaskLaunchContext[] = []
@@ -1354,7 +1393,11 @@ export async function* handleConversationRun(
         blobIds,
       ))
 
-      usedTokensEstimate = Math.max(usedTokensEstimate, estimateMessagesTokens(messages))
+      // 模型上报的用量不含这一轮新进来的工具结果, 叠加上去 (assistant 那条已经算在上报的输出里)。
+      // 只和全部消息的估算取较大者是不够的: 后者不含工具定义, 往往更小, 等于没加。
+      // 全部消息的估算保留为下限, 兜住不回传 usage 的 provider。
+      const toolResults = messages.slice(messageCountBeforeTools).filter(message => message.role !== 'assistant')
+      usedTokensEstimate = Math.max(usedTokensEstimate + estimateMessagesTokens(toolResults), estimateMessagesTokens(messages))
 
       const allBlobIdsForCheckpoint = [...parsed.historyBlobIds, ...blobIds]
       const materializedTurnBlob = activeTurn?.materializeTurnBlob()
@@ -1382,14 +1425,15 @@ export async function* handleConversationRun(
       // 链路①: 服务端 Agent Run 内自动 summarize
       // 每轮都检查——超阈值就触发 compaction,可重复触发,连续失败 3 次才熔断
       // (对齐 Claude Code autoCompactIfNeeded 的 consecutiveFailures 熔断机制)
+      // 输出预留按模型实际的 maxOutputTokens 算: 它会原样作为 max_tokens 发给 provider
       if (autoCompactConsecutiveFailures < MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES
-        && shouldTriggerCompaction(usedTokensEstimate, contextTokenLimit)) {
+        && shouldTriggerCompaction(usedTokensEstimate, contextTokenLimit, { maxOutputTokens: route.maxOutputTokens })) {
         logger.info({
           conversationId: parsed.conversationId,
           round,
           usedTokensEstimate,
           contextTokenLimit,
-          threshold: getAutoCompactThreshold(contextTokenLimit),
+          threshold: getAutoCompactThreshold(contextTokenLimit, route.maxOutputTokens),
           consecutiveFailures: autoCompactConsecutiveFailures,
         }, '[AGENT] auto-summarize: threshold exceeded, triggering inline compaction')
 
@@ -1415,7 +1459,7 @@ export async function* handleConversationRun(
           blobCounter = 0
           nextBlobbedMessageIndex = messages.length
           // 压缩后仍在触发线以上视为无效压缩, 计入熔断 (见 autoCompactFailuresAfterSuccess)
-          autoCompactConsecutiveFailures = autoCompactFailuresAfterSuccess(autoCompactConsecutiveFailures, usedTokensEstimate, contextTokenLimit)
+          autoCompactConsecutiveFailures = autoCompactFailuresAfterSuccess(autoCompactConsecutiveFailures, usedTokensEstimate, contextTokenLimit, route.maxOutputTokens)
           const stillOverThreshold = autoCompactConsecutiveFailures > 0
 
           logger.info({

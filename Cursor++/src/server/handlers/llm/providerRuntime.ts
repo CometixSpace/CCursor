@@ -63,6 +63,11 @@ export interface ProviderRuntime {
     prepareStreamRequest(messages: LLMMessage[], extraTools?: LLMTool[], maxTokens?: number, mode?: string, thinkingOverride?: { thinking?: boolean, level?: string, budget?: number }, conversationId?: string, isSubagent?: boolean, fastOverride?: boolean, disabledTools?: Set<string>, contextTokenLimitOverride?: number, builtinToolsOverride?: LLMTool[]): PreparedProviderRequest;
     /** 模型配置的最大输出 token 数 */
     maxOutputTokens: number;
+    /**
+     * 摘要请求的 Anthropic beta: 只带与上下文窗口相关的 context-1m (与主对话同源),
+     * 不带 fast-mode —— 摘要不随客户端的 Fast 开关变化。非 Anthropic 或无需 beta 时为 undefined。
+     */
+    summaryAnthropicBetas(contextTokenLimitOverride?: number): string[] | undefined;
     listRuntimeTools(extraTools?: LLMTool[], mode?: string, isSubagent?: boolean, disabledTools?: Set<string>, builtinToolsOverride?: LLMTool[]): LLMTool[];
     createRoundContext(): ProviderRoundContext;
     transitionRound(messages: LLMMessage[], assistantContent: LLMContentBlock[], pendingToolResults?: LLMToolResultBlock[]): ProviderRoundTransition;
@@ -115,6 +120,18 @@ function getConversationCodec(name: ProviderType): ProviderConversationCodec {
     }
 }
 
+const CONTEXT_1M_BETA = 'context-1m-2025-08-07';
+
+/**
+ * 窗口 ≥1M 时补 1M 上下文 beta (静态 mapper 只看顶层 contextTokenLimit, 客户端 context 轴可动态选 ≥1M)。
+ * 只补不删: 输入 ≤200K 时该 beta 无副作用, 移除反而会让超 200K 的输入被 API 拒绝。
+ */
+function withContext1mBeta(betas: string[], contextTokenLimit: number): string[] {
+    if (contextTokenLimit >= 1_000_000 && !betas.some(b => b.startsWith('context-1m')))
+        betas.push(CONTEXT_1M_BETA);
+    return betas;
+}
+
 function syntheticProviderEntry(type: ProviderType): ProviderEntry {
     return {
         id: `__synthetic__${type}`,
@@ -157,6 +174,13 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
         thinking: resolved.thinking,
         maxOutputTokens: resolved.maxOutputTokens,
         contextTokenLimit: resolved.contextTokenLimit,
+        summaryAnthropicBetas(contextTokenLimitOverride?: number): string[] | undefined {
+            if (resolved.provider !== 'anthropic')
+                return undefined;
+            const base = (resolved.anthropicBetas ?? []).filter(b => b.startsWith('context-1m'));
+            const betas = withContext1mBeta(base, contextTokenLimitOverride ?? resolved.contextTokenLimit);
+            return betas.length > 0 ? betas : undefined;
+        },
         prepareConversation,
         prepareStreamRequest(messages: LLMMessage[], extraTools: LLMTool[] = [], maxTokens = resolved.noMaxTokens ? undefined : resolved.maxOutputTokens, mode?: string, thinkingOverride?: { thinking?: boolean, level?: string, budget?: number }, conversationId?: string, isSubagent = false, fastOverride?: boolean, disabledTools?: Set<string>, contextTokenLimitOverride?: number, builtinToolsOverride?: LLMTool[]): PreparedProviderRequest {
             const conversation = prepareConversation(messages);
@@ -220,11 +244,8 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
                 base.push('fast-mode-2026-02-01')
               if (fastOverride === false)
                 base = base.filter(b => !b.startsWith('fast-mode'))
-              // 客户端 context 轴选 ≥1M 时动态补 1M beta (静态 mapper 只看顶层 contextTokenLimit)。
-              // 只补不删: 输入 ≤200K 时该 beta 无副作用, 移除反而会让超 200K 的输入被 API 拒绝
-              if (effectiveContextLimit >= 1_000_000 && !base.some(b => b.startsWith('context-1m')))
-                base.push('context-1m-2025-08-07')
-              return base
+              // 客户端 context 轴选 ≥1M 时动态补 1M beta (见 withContext1mBeta)
+              return withContext1mBeta(base, effectiveContextLimit)
             })()
 
             return {

@@ -4,10 +4,11 @@ import { workspaceUris, type ParsedRunRequest } from './protocol';
 import type { AgentSession } from './session';
 import { heartbeat, checkpoint, kvMessage, summary, summaryCompleted, summaryStarted } from './stream';
 import { clampTokenDetails, computeContextUsagePercent } from './usage';
-import { STREAM_IDLE_TICK, withIdleTicks } from './wait';
+import { isAgentRunAbortedError, STREAM_IDLE_TICK, withIdleTicks } from './wait';
 import { resolveProviderRuntime } from '../llm';
 import { hydrateHistoryEntries, repairHistoryEntries } from './historyManager';
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy';
+import { buildDeterministicSummaryText, computeDeterministicFallbackMaxChars } from './deterministicSummary';
 import { executePreCompactHook } from './hookRuntime';
 import { persistConversationCheckpoint } from '../../database/checkpoints';
 import { SUMMARY_SYSTEM_PROMPT, buildSummaryUserMessage } from './summaryPrompt';
@@ -135,6 +136,7 @@ export async function* handleSummarizeAction(
         .join('\n\n');
 
     let summaryText = '';
+    let summaryFailure: string | undefined;
     const llmStartTime = Date.now();
     logger.info({
         conversationId: parsed.conversationId,
@@ -145,6 +147,9 @@ export async function* handleSummarizeAction(
     }, '[SUMMARIZE] LLM summary starting');
 
     try {
+        // 1M 窗口的摘要输入可远超 200K: 不带 context-1m beta 会被 API 以超长拒绝。
+        // 窗口口径与 run 路径一致 (parsed.contextTokenLimit ?? route.contextTokenLimit)
+        const summaryBetas = route.summaryAnthropicBetas(parsed.contextTokenLimit ?? route.contextTokenLimit);
         const llmStream = route.provider.stream({
             model: route.model,
             thinking: false,
@@ -152,6 +157,7 @@ export async function* handleSummarizeAction(
                 { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
                 { role: 'user', content: buildSummaryUserMessage(summarySourceText) },
             ],
+            ...(summaryBetas ? { anthropicBetas: summaryBetas } : {}),
         });
 
         // LLM 生成期间持续 yield heartbeat, 防止客户端 stall detector 误判 ——
@@ -167,7 +173,14 @@ export async function* handleSummarizeAction(
             }
         }
     } catch (error) {
-        logger.warn({ error: (error as Error).message, durationMs: Date.now() - llmStartTime }, '[SUMMARIZE] LLM failed, falling back to local summary');
+        // 取消 / 中止不降级 (官方 shouldUseDeterministicFallback): 保留压缩前的历史
+        if (isAgentRunAbortedError(error)) {
+            logger.info({ conversationId: parsed.conversationId }, '[SUMMARIZE] aborted, keeping the pre-summary context');
+            yield summaryCompleted(hookMessage ?? 'Summarization cancelled; history preserved.');
+            return;
+        }
+        summaryFailure = (error as Error).message;
+        logger.warn({ error: summaryFailure, durationMs: Date.now() - llmStartTime }, '[SUMMARIZE] LLM failed, using deterministic fallback');
     }
 
     logger.info({
@@ -178,17 +191,26 @@ export async function* handleSummarizeAction(
 
     summaryText = summaryText.trim();
     if (!summaryText) {
-        summaryText = summarySourceText
-            .split('\n')
-            .map(line => line.trim())
-            .filter(Boolean)
-            .slice(0, 12)
-            .map(line => `- ${line.replace(/^-\s*/, '')}`)
-            .join('\n')
-            .slice(0, 4000);
-    }
-    if (!summaryText) {
-        summaryText = '- Prior conversation compacted.';
+        // 摘要出错或为空 → 确定性降级, 照常完成压缩 (见 deterministicSummary.ts)。
+        // 窗口口径与 run 路径一致 (parsed.contextTokenLimit ?? route.contextTokenLimit)
+        const maxChars = computeDeterministicFallbackMaxChars(parsed.contextTokenLimit ?? route.contextTokenLimit);
+        const fallback = buildDeterministicSummaryText(compactionPlan.summarizeEntries.map(entry => entry.message), { maxChars });
+        if (!fallback) {
+            // 官方: 预算内一条都放不下 → 占位摘要, 拒绝持久化, 保留压缩前的上下文
+            logger.error({ conversationId: parsed.conversationId, maxChars, error: summaryFailure ?? 'empty summary' }, '[SUMMARIZE] deterministic fallback could not fit within budget, keeping the pre-summary context');
+            yield summaryCompleted(hookMessage ?? 'Summarization failed; history preserved.');
+            return;
+        }
+        logger.info({
+            conversationId: parsed.conversationId,
+            error: summaryFailure ?? 'empty summary',
+            maxChars,
+            fallbackTextLength: fallback.text.length,
+            fullyPreservedMessageCount: fallback.fullyPreservedMessageCount,
+            truncatedCount: fallback.truncatedCount,
+            droppedCount: fallback.droppedCount,
+        }, '[SUMMARIZE] deterministic fallback produced summary');
+        summaryText = fallback.text;
     }
 
     const artifacts = createCompactionArtifacts({

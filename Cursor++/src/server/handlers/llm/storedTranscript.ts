@@ -21,6 +21,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object'
 }
 
+/**
+ * thinking 块的 sourceModel (`provider:apiModel`, transformMessages 据此判断签名能否原样回传) 的持久化位置:
+ * 存储形态 reasoning 块的 providerOptions.byok.sourceModel。内存态仍是 LLMContentBlock.sourceModel,
+ * 还原时从 providerOptions 里取出, 不留在内存态的 providerOptions 中。
+ *
+ * 不复用官方的 providerOptions.cursor.modelName: 客户端据它判断 signature 格式, 值域是官方模型名。
+ * 此前存储不带来源, 从 blob 还原的同模型签名会被当作来源不明清空 —— 当前工具循环那一轮的 thinking
+ * (内联压缩重水合的尾窗、resume) 签名为空, Anthropic 返回 400。
+ */
+const PERSISTED_SOURCE_MODEL_NS = 'byok'
+
+function persistSourceModel(providerOptions: Record<string, unknown> | undefined, sourceModel: unknown): Record<string, unknown> | undefined {
+  if (typeof sourceModel !== 'string' || !sourceModel)
+    return providerOptions
+  const ns = isRecord(providerOptions?.[PERSISTED_SOURCE_MODEL_NS]) ? providerOptions[PERSISTED_SOURCE_MODEL_NS] : {}
+  return { ...providerOptions, [PERSISTED_SOURCE_MODEL_NS]: { ...ns, sourceModel } }
+}
+
+function takePersistedSourceModel(providerOptions: Record<string, unknown> | undefined): { providerOptions?: Record<string, unknown>, sourceModel?: string } {
+  const ns = providerOptions?.[PERSISTED_SOURCE_MODEL_NS]
+  if (!providerOptions || !isRecord(ns) || typeof ns.sourceModel !== 'string')
+    return { providerOptions }
+  const { sourceModel, ...restNs } = ns
+  const { [PERSISTED_SOURCE_MODEL_NS]: _persisted, ...rest } = providerOptions
+  const next = Object.keys(restNs).length > 0 ? { ...rest, [PERSISTED_SOURCE_MODEL_NS]: restNs } : rest
+  return { providerOptions: Object.keys(next).length > 0 ? next : undefined, sourceModel }
+}
+
 export function normalizeStoredMessage(message: {
   role: string
   content: unknown
@@ -58,14 +86,17 @@ export function normalizeStoredMessage(message: {
         })
         break
       case 'reasoning':
-      case 'thinking':
+      case 'thinking': {
+        // 内存态 thinking 块带着 sourceModel 进来 (写 blob 的主路径), 并入 providerOptions 持久化
+        const providerOptions = persistSourceModel(isRecord(block.providerOptions) ? block.providerOptions : undefined, block.sourceModel)
         normalized.push({
           type: 'reasoning',
           text: typeof block.text === 'string' ? block.text : '',
           ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
-          ...(isRecord(block.providerOptions) ? { providerOptions: block.providerOptions } : {}),
+          ...(providerOptions ? { providerOptions } : {}),
         })
         break
+      }
       case 'tool-call':
         normalized.push({
           type: 'tool-call',
@@ -149,14 +180,16 @@ export function restoreStoredMessage(message: Record<string, unknown>): StoredMe
         })
         break
       case 'reasoning':
-      case 'thinking':
+      case 'thinking': {
+        const providerOptions = persistSourceModel(isRecord(block.providerOptions) ? block.providerOptions : undefined, block.sourceModel)
         content.push({
           type: 'reasoning',
           text: typeof block.text === 'string' ? block.text : '',
           ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
-          ...(isRecord(block.providerOptions) ? { providerOptions: block.providerOptions } : {}),
+          ...(providerOptions ? { providerOptions } : {}),
         })
         break
+      }
       case 'tool-call':
         content.push({
           type: 'tool-call',
@@ -228,14 +261,18 @@ export function storedMessageToLLMMessage(message: StoredMessage): LLMMessage {
       case 'image':
         content.push({ type: 'image', mimeType: block.mimeType, data: block.data })
         break
-      case 'reasoning':
+      case 'reasoning': {
+        // 持久化的 sourceModel 还原到内存态字段, 不留在 providerOptions 里
+        const { providerOptions, sourceModel } = takePersistedSourceModel(block.providerOptions)
         content.push({
           type: 'thinking',
           text: block.text,
           ...(block.signature ? { signature: block.signature } : {}),
-          ...(block.providerOptions ? { providerOptions: block.providerOptions } : {}),
+          ...(sourceModel ? { sourceModel } : {}),
+          ...(providerOptions ? { providerOptions } : {}),
         })
         break
+      }
       case 'tool-call':
         content.push({ type: 'tool_use', id: block.toolCallId, name: block.toolName, input: block.args })
         break
@@ -280,14 +317,16 @@ export function llmMessageToStoredMessage(message: LLMMessage): StoredMessage {
       case 'image':
         content.push({ type: 'image', mimeType: block.mimeType, data: block.data })
         break
-      case 'thinking':
+      case 'thinking': {
+        const providerOptions = persistSourceModel(block.providerOptions, block.sourceModel)
         content.push({
           type: 'reasoning',
           text: block.text,
           ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
-          ...(block.providerOptions ? { providerOptions: block.providerOptions } : {}),
+          ...(providerOptions ? { providerOptions } : {}),
         })
         break
+      }
       case 'tool_use':
         content.push({ type: 'tool-call', toolCallId: block.id, toolName: block.name, args: block.input })
         break

@@ -77,6 +77,15 @@ export function WebToolsDialog() {
                     x-on:input={`$store.app.setSearchProviderKey('${sp.type}', $event.target.value)`}
                     autocomplete="off"
                   />
+                  {sp.type === 'firecrawl' && (
+                    <input
+                      type="text"
+                      placeholder="Base URL (optional, default: api.firecrawl.dev)"
+                      x-bind:value={`$store.app.getSearchProviderBaseUrl('${sp.type}')`}
+                      x-on:input={`$store.app.setSearchProviderBaseUrl('${sp.type}', $event.target.value)`}
+                      style="margin-top:4px"
+                    />
+                  )}
                 </div>
               )}
             </div>

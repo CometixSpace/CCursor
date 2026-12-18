@@ -68,14 +68,14 @@ afterEach(async () => {
 // ─── shouldTriggerCompaction tests ───
 
 it('shouldTriggerCompaction returns false below threshold', () => {
-  expect(shouldTriggerCompaction(80000, 100000, 85)).toBe(false)
-  expect(shouldTriggerCompaction(84000, 100000, 85)).toBe(false)
+  expect(shouldTriggerCompaction(80000, 100000, { thresholdPercent: 85 })).toBe(false)
+  expect(shouldTriggerCompaction(84000, 100000, { thresholdPercent: 85 })).toBe(false)
 })
 
 it('shouldTriggerCompaction returns true at/above threshold', () => {
-  expect(shouldTriggerCompaction(85000, 100000, 85)).toBe(true)
-  expect(shouldTriggerCompaction(90000, 100000, 85)).toBe(true)
-  expect(shouldTriggerCompaction(100000, 100000, 85)).toBe(true)
+  expect(shouldTriggerCompaction(85000, 100000, { thresholdPercent: 85 })).toBe(true)
+  expect(shouldTriggerCompaction(90000, 100000, { thresholdPercent: 85 })).toBe(true)
+  expect(shouldTriggerCompaction(100000, 100000, { thresholdPercent: 85 })).toBe(true)
 })
 
 it('shouldTriggerCompaction default uses absolute buffer threshold', () => {
@@ -92,7 +92,20 @@ it('shouldTriggerCompaction never fires when the context limit is unknown (0 / n
   expect(shouldTriggerCompaction(0, 0)).toBe(false)
   expect(shouldTriggerCompaction(500_000, 0)).toBe(false)
   expect(shouldTriggerCompaction(500_000, -1)).toBe(false)
-  expect(shouldTriggerCompaction(500_000, 0, 85)).toBe(false)
+  expect(shouldTriggerCompaction(500_000, 0, { thresholdPercent: 85 })).toBe(false)
+})
+
+it('shouldTriggerCompaction reserves the model\'s real output limit (capped at 20K)', () => {
+  // 200K 窗口: 默认 8192 预留 → 171,808; 配了 64000 输出 (预留封顶 20K) → 160,000
+  expect(getAutoCompactThreshold(200_000, 64_000)).toBe(160_000)
+  expect(shouldTriggerCompaction(165_000, 200_000)).toBe(false)
+  expect(shouldTriggerCompaction(165_000, 200_000, { maxOutputTokens: 64_000 })).toBe(true)
+})
+
+it('autoCompactFailuresAfterSuccess uses the same output reserve as the trigger', () => {
+  // 压缩后 165K: 按默认预留在线下 (清零), 按 64K 输出在线上 (计入熔断)
+  expect(autoCompactFailuresAfterSuccess(1, 165_000, 200_000)).toBe(0)
+  expect(autoCompactFailuresAfterSuccess(1, 165_000, 200_000, 64_000)).toBe(2)
 })
 
 it('autoCompactFailuresAfterSuccess counts an ineffective compaction toward the circuit breaker', () => {
@@ -335,7 +348,7 @@ it('end-to-end: shouldTriggerCompaction integrates with token estimation', () =>
   expect(estimate > 0, `token estimate should be positive: ${estimate}`).toBeTruthy()
 
   // Test with tight limit to simulate pressure
-  const shouldCompact = shouldTriggerCompaction(estimate, contextLimit, 85)
+  const shouldCompact = shouldTriggerCompaction(estimate, contextLimit, { thresholdPercent: 85 })
   if (estimate >= contextLimit * 0.85) {
     expect(shouldCompact, 'should trigger compaction when over 85%').toBe(true)
   }

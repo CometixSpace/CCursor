@@ -67,6 +67,23 @@ export function listRegisteredTools(): ToolRegistryEntry[] {
 }
 
 /**
+ * 工具描述里的日期占位。官方下发工具定义时填入当天日期
+ * (抓取样本 WebSearch: "Today's date is 2026-04-12"); BYOK server 跑在用户本机, 取本地日期。
+ */
+const CURRENT_DATE_PLACEHOLDER = '{{currentDate}}';
+
+function localDateString(now = new Date()): string {
+    return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+        .map(n => String(n).padStart(2, '0'))
+        .join('-');
+}
+
+function fillCurrentDate(tool: LLMTool): LLMTool {
+    if (!tool.description.includes(CURRENT_DATE_PLACEHOLDER)) return tool;
+    return { ...tool, description: tool.description.replaceAll(CURRENT_DATE_PLACEHOLDER, localDateString()) };
+}
+
+/**
  * 按 provider 返回该 provider 应暴露给 LLM 的工具定义列表。
  * 每个 ToolRegistryEntry.llmToolByProvider 中未包含该 provider 族的工具将被过滤。
  */
@@ -74,7 +91,7 @@ export function listBuiltinLlmTools(provider: ProviderType): LLMTool[] {
     const family = toProviderFamily(provider);
     return TOOL_REGISTRY.flatMap(entry => {
         const tool = entry.llmToolByProvider[family];
-        return tool ? [tool] : [];
+        return tool ? [fillCurrentDate(tool)] : [];
     });
 }
 
