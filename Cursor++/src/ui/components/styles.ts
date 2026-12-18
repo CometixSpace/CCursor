@@ -276,6 +276,7 @@ export const styles = /* css */ `
   .modal-body { padding: 6px 14px 12px; }
 
   .search-btn { font-size: 11px; padding: 4px 10px; }
+  .wt-proxy { margin-bottom: 8px; }
   .wt-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--vscode-widget-border); margin-bottom: 6px; }
   .wt-tab { flex: 1; background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--vscode-foreground); padding: 6px 0; font-size: 12px; cursor: pointer; opacity: 0.6; min-width: auto; }
   .wt-tab.active { opacity: 1; border-bottom-color: var(--vscode-button-background, #d4875a); font-weight: 600; }

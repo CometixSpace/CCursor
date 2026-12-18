@@ -73,16 +73,17 @@ function getCaCerts(): string[] {
  * - proxyUrl 非空: undici fetch + ProxyAgent (走指定代理)
  * - proxyUrl 为空: undici fetch + Agent (直连, 不走任何代理)
  */
-export function createProxiedFetch(proxyUrl: string | undefined): typeof globalThis.fetch {
+export function createProxiedFetch(proxyUrl: string | undefined): typeof globalThis.fetch & { close?: () => Promise<void> } {
   if (proxyUrl) {
     const ca = getCaCerts()
     const dispatcher = new ProxyAgent({
       uri: proxyUrl,
       requestTls: { ca },
     })
-    logger.info({ proxyUrl, caCount: ca.length }, '[PROXY] LLM fetch via proxy')
-    return ((input: any, init?: any) =>
+    logger.info({ caCount: ca.length }, '[PROXY] fetch via proxy')
+    const request = ((input: Parameters<typeof undiciFetch>[0], init?: Parameters<typeof undiciFetch>[1]) =>
       undiciFetch(input, { ...init, dispatcher })) as unknown as typeof globalThis.fetch
+    return Object.assign(request, { close: () => dispatcher.close() })
   }
 
   return undiciFetch as unknown as typeof globalThis.fetch

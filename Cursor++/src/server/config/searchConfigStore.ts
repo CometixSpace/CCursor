@@ -14,11 +14,16 @@ function clone<T>(value: T): T {
 
 let cache: WebToolsConfig | null = null
 
+function normalizeProxyUrl(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 function withFallback(loaded: Partial<WebToolsConfig> | null): WebToolsConfig {
   if (!loaded)
     return clone(DEFAULT_WEB_TOOLS)
   return {
     $schemaVersion: loaded.$schemaVersion ?? DEFAULT_WEB_TOOLS.$schemaVersion,
+    proxyUrl: normalizeProxyUrl(loaded.proxyUrl),
     search: {
       providers: loaded.search?.providers ?? clone(DEFAULT_WEB_TOOLS.search.providers),
       parallel: loaded.search?.parallel ?? DEFAULT_WEB_TOOLS.search.parallel,
@@ -47,6 +52,7 @@ export function updateWebTools(updater: (draft: WebToolsConfig) => void): Promis
     cache = withFallback(existing)
     const draft = clone(cache)
     updater(draft)
+    draft.proxyUrl = normalizeProxyUrl(draft.proxyUrl)
     writeJsonAtomic(path, draft)
     cache = draft
     logger.info({ searchProviders: draft.search.providers.length, fetchProvider: draft.fetch.provider }, '[CFG] web-tools updated')

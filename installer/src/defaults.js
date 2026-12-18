@@ -133,6 +133,7 @@ export const WEB_TOOLS_FILE_NAME = 'web-tools.json';
 
 export const DEFAULT_WEB_TOOLS = {
   $schemaVersion: 1,
+  proxyUrl: '',
   search: {
     providers: [
       { id: 'default-ddg', type: 'duckduckgo', enabled: true },

@@ -86,6 +86,10 @@ export function initApp(Alpine: AlpineType) {
     webToolsTab: 'search' as 'search' | 'fetch',
     webTools: null as any,
 
+    setWebProxyUrl(proxyUrl: string) {
+      if (this.webTools)
+        this.webTools.proxyUrl = proxyUrl
+    },
     isSearchProviderEnabled(type: string): boolean {
       return this.webTools?.search?.providers?.find((p: any) => p.type === type)?.enabled ?? false
     },

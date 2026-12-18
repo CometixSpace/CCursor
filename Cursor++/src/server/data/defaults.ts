@@ -311,6 +311,8 @@ export interface FetchProviderConfig {
 
 export interface WebToolsConfig {
   $schemaVersion: number
+  /** Search 和 Fetch 共用的 HTTP(S) 代理, 留空直连 */
+  proxyUrl?: string
   search: {
     providers: SearchProviderEntry[]
     parallel: boolean
@@ -321,6 +323,7 @@ export interface WebToolsConfig {
 
 export const DEFAULT_WEB_TOOLS: WebToolsConfig = {
   $schemaVersion: 1,
+  proxyUrl: '',
   search: {
     providers: [
       { id: 'default-ddg', type: 'duckduckgo', enabled: true },

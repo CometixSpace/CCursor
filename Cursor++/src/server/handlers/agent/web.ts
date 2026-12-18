@@ -1,4 +1,5 @@
-import { getFetchConfig, getSearchConfig } from '../../config/searchConfigStore'
+import { getWebTools } from '../../config/searchConfigStore'
+import { createProxiedFetch } from '../llm/proxyFetch'
 import { loadSupermarkdown, supermarkdownUnavailableMessage } from './supermarkdown'
 import { logger } from '../../logger'
 
@@ -20,6 +21,30 @@ const EXCLUDE_SELECTORS = [
 
 interface CacheEntry { markdown: string, url: string, expiresAt: number }
 const fetchCache = new Map<string, CacheEntry>()
+
+type WebFetch = typeof globalThis.fetch
+const proxyFetches = new Map<string, ReturnType<typeof createProxiedFetch>>()
+
+/** Search 和 Fetch 复用同一代理的连接池, 切换代理时限制保留的数量 */
+function getWebFetch(proxyUrl?: string): WebFetch {
+  const url = proxyUrl?.trim()
+  if (!url)
+    return globalThis.fetch
+  const cached = proxyFetches.get(url)
+  if (cached)
+    return cached
+  if (!/^https?:\/\/[^/\\\s]/i.test(url) || !URL.canParse(url))
+    throw new Error('Invalid Web Tools proxyUrl: expected an http:// or https:// URL')
+
+  const request = createProxiedFetch(url)
+  if (proxyFetches.size >= 4) {
+    const [oldest, previous] = proxyFetches.entries().next().value!
+    proxyFetches.delete(oldest)
+    void previous.close?.().catch(() => logger.warn('[WEB] failed to close proxy'))
+  }
+  proxyFetches.set(url, request)
+  return request
+}
 
 function isValidUrl(url: string): boolean {
   try {
@@ -87,7 +112,7 @@ function decodeHtmlEntities(text: string): string {
     .replace(/&nbsp;/g, ' ')
 }
 
-async function fetchBuiltin(url: string): Promise<{ url: string, markdown: string }> {
+async function fetchBuiltin(fetch: WebFetch, url: string): Promise<{ url: string, markdown: string }> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
   try {
@@ -121,7 +146,7 @@ async function fetchBuiltin(url: string): Promise<{ url: string, markdown: strin
   finally { clearTimeout(timer) }
 }
 
-async function fetchJina(url: string, apiKey: string): Promise<{ url: string, markdown: string }> {
+async function fetchJina(fetch: WebFetch, url: string, apiKey: string): Promise<{ url: string, markdown: string }> {
   const headers: Record<string, string> = { 'Accept': 'application/json' }
   if (apiKey)
     headers.Authorization = `Bearer ${apiKey}`
@@ -139,7 +164,7 @@ async function fetchJina(url: string, apiKey: string): Promise<{ url: string, ma
   }
 }
 
-async function fetchFirecrawl(url: string, apiKey: string, baseUrl?: string): Promise<{ url: string, markdown: string }> {
+async function fetchFirecrawl(fetch: WebFetch, url: string, apiKey: string, baseUrl?: string): Promise<{ url: string, markdown: string }> {
   const endpoint = `${(baseUrl || 'https://api.firecrawl.dev').replace(/\/+$/, '')}/v1/scrape`
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -165,18 +190,19 @@ export async function performWebFetch(url: string): Promise<{ url: string, markd
   if (cached && cached.expiresAt > Date.now())
     return { url: cached.url, markdown: cached.markdown }
 
-  const cfg = getFetchConfig()
+  const { fetch: cfg, proxyUrl } = getWebTools()
+  const fetch = getWebFetch(proxyUrl)
   let result: { url: string, markdown: string }
 
   switch (cfg.provider) {
     case 'jina':
-      result = await fetchJina(url, cfg.jina?.apiKey || '')
+      result = await fetchJina(fetch, url, cfg.jina?.apiKey || '')
       break
     case 'firecrawl':
-      result = await fetchFirecrawl(url, cfg.firecrawl?.apiKey || '', cfg.firecrawl?.baseUrl)
+      result = await fetchFirecrawl(fetch, url, cfg.firecrawl?.apiKey || '', cfg.firecrawl?.baseUrl)
       break
     default:
-      result = await fetchBuiltin(url)
+      result = await fetchBuiltin(fetch, url)
   }
 
   fetchCache.set(url, { markdown: result.markdown, url: result.url, expiresAt: Date.now() + CACHE_TTL_MS })
@@ -227,7 +253,7 @@ import type { FetchProviderConfig, SearchProviderEntry, WebToolsConfig } from '.
 
 export type SearchRef = { title: string, url: string, chunk: string }
 
-async function searchDuckDuckGo(searchTerm: string, max: number): Promise<SearchRef[]> {
+async function searchDuckDuckGo(fetch: WebFetch, searchTerm: string, max: number): Promise<SearchRef[]> {
   const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(searchTerm)}`
   const response = await fetch(searchUrl, {
     headers: { 'user-agent': USER_AGENT, 'accept': 'text/html' },
@@ -263,7 +289,7 @@ async function searchDuckDuckGo(searchTerm: string, max: number): Promise<Search
   return refs
 }
 
-async function searchExa(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
+async function searchExa(fetch: WebFetch, apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
   const res = await fetch('https://api.exa.ai/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
@@ -280,7 +306,7 @@ async function searchExa(apiKey: string, searchTerm: string, max: number): Promi
   })).filter((r: SearchRef) => r.title && r.url)
 }
 
-async function searchTavily(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
+async function searchTavily(fetch: WebFetch, apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
   const res = await fetch('https://api.tavily.com/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -297,7 +323,7 @@ async function searchTavily(apiKey: string, searchTerm: string, max: number): Pr
   })).filter((r: SearchRef) => r.title && r.url)
 }
 
-async function searchBrave(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
+async function searchBrave(fetch: WebFetch, apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
   const params = new URLSearchParams({ q: searchTerm, count: String(max), extra_snippets: '1' })
   const res = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
     headers: { 'Accept': 'application/json', 'X-Subscription-Token': apiKey },
@@ -313,7 +339,7 @@ async function searchBrave(apiKey: string, searchTerm: string, max: number): Pro
   })).filter((r: SearchRef) => r.title && r.url)
 }
 
-async function searchJina(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
+async function searchJina(fetch: WebFetch, apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
   const headers: Record<string, string> = {
     'Accept': 'application/json',
     'Content-Type': 'application/json',
@@ -338,7 +364,7 @@ async function searchJina(apiKey: string, searchTerm: string, max: number): Prom
   })).filter((r: SearchRef) => r.title && r.url)
 }
 
-async function searchFirecrawl(apiKey: string, searchTerm: string, max: number, baseUrl?: string): Promise<SearchRef[]> {
+async function searchFirecrawl(fetch: WebFetch, apiKey: string, searchTerm: string, max: number, baseUrl?: string): Promise<SearchRef[]> {
   const endpoint = `${(baseUrl || 'https://api.firecrawl.dev').replace(/\/+$/, '')}/v1/search`
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -356,14 +382,14 @@ async function searchFirecrawl(apiKey: string, searchTerm: string, max: number, 
   })).filter((r: SearchRef) => r.title && r.url)
 }
 
-async function searchWithProvider(provider: SearchProviderEntry, searchTerm: string, max: number): Promise<SearchRef[]> {
+async function searchWithProvider(fetch: WebFetch, provider: SearchProviderEntry, searchTerm: string, max: number): Promise<SearchRef[]> {
   switch (provider.type) {
-    case 'duckduckgo': return searchDuckDuckGo(searchTerm, max)
-    case 'exa': return searchExa(provider.apiKey!, searchTerm, max)
-    case 'tavily': return searchTavily(provider.apiKey!, searchTerm, max)
-    case 'brave': return searchBrave(provider.apiKey!, searchTerm, max)
-    case 'jina': return searchJina(provider.apiKey || '', searchTerm, max)
-    case 'firecrawl': return searchFirecrawl(provider.apiKey!, searchTerm, max, provider.baseUrl)
+    case 'duckduckgo': return searchDuckDuckGo(fetch, searchTerm, max)
+    case 'exa': return searchExa(fetch, provider.apiKey!, searchTerm, max)
+    case 'tavily': return searchTavily(fetch, provider.apiKey!, searchTerm, max)
+    case 'brave': return searchBrave(fetch, provider.apiKey!, searchTerm, max)
+    case 'jina': return searchJina(fetch, provider.apiKey || '', searchTerm, max)
+    case 'firecrawl': return searchFirecrawl(fetch, provider.apiKey!, searchTerm, max, provider.baseUrl)
     default: throw new Error(`unknown search provider: ${provider.type}`)
   }
 }
@@ -411,12 +437,12 @@ function allProvidersFailed(failures: string[]): Error {
 }
 
 /** 启用的引擎都失败后回退 DDG (未启用 DDG 时); DDG 也失败则抛汇总错误 */
-async function fallbackToDuckDuckGo(enabled: SearchProviderEntry[], failures: string[], searchTerm: string, max: number): Promise<SearchRef[]> {
+async function fallbackToDuckDuckGo(fetch: WebFetch, enabled: SearchProviderEntry[], failures: string[], searchTerm: string, max: number): Promise<SearchRef[]> {
   if (enabled.some(p => p.type === 'duckduckgo'))
     throw allProvidersFailed(failures)
   logger.warn({ failures }, '[WEB] all enabled search providers failed, fallback to DDG')
   try {
-    return await searchDuckDuckGo(searchTerm, max)
+    return await searchDuckDuckGo(fetch, searchTerm, max)
   }
   catch (e) {
     throw allProvidersFailed([...failures, `duckduckgo: ${(e as Error).message}`])
@@ -424,17 +450,18 @@ async function fallbackToDuckDuckGo(enabled: SearchProviderEntry[], failures: st
 }
 
 export async function performWebSearch(searchTerm: string, config?: WebToolsConfig['search']): Promise<SearchRef[]> {
-  const cfg = config ?? getSearchConfig()
+  const { search: cfg, proxyUrl } = config ? { search: config, proxyUrl: '' } : getWebTools()
+  const fetch = getWebFetch(proxyUrl)
   const enabled = cfg.providers.filter(p => p.enabled && (p.type === 'duckduckgo' || p.apiKey))
   if (enabled.length === 0) {
-    return searchDuckDuckGo(searchTerm, cfg.maxResults)
+    return searchDuckDuckGo(fetch, searchTerm, cfg.maxResults)
   }
 
   const failures: string[] = []
 
   if (cfg.parallel && enabled.length > 1) {
     const settled = await Promise.allSettled(
-      enabled.map(p => searchWithProvider(p, searchTerm, cfg.maxResults)),
+      enabled.map(p => searchWithProvider(fetch, p, searchTerm, cfg.maxResults)),
     )
     const lists: SearchRef[][] = []
     settled.forEach((r, i) => {
@@ -447,7 +474,7 @@ export async function performWebSearch(searchTerm: string, config?: WebToolsConf
       }
     })
     if (lists.length === 0)
-      return fallbackToDuckDuckGo(enabled, failures, searchTerm, cfg.maxResults)
+      return fallbackToDuckDuckGo(fetch, enabled, failures, searchTerm, cfg.maxResults)
     const merged = interleaveByRank(lists)
     const deduped = deduplicateResults(merged, cfg.maxResults)
     logger.info({ searchTerm, providers: enabled.length, failed: failures.length, total: merged.length, deduped: deduped.length }, '[WEB] parallel search completed')
@@ -457,7 +484,7 @@ export async function performWebSearch(searchTerm: string, config?: WebToolsConf
   // 串行: 按配置顺序逐个尝试已启用的引擎, 前一个失败再试下一个
   for (const provider of enabled) {
     try {
-      const results = await searchWithProvider(provider, searchTerm, cfg.maxResults)
+      const results = await searchWithProvider(fetch, provider, searchTerm, cfg.maxResults)
       logger.info({ searchTerm, provider: provider.type, results: results.length }, '[WEB] search completed')
       return results
     }
@@ -466,5 +493,5 @@ export async function performWebSearch(searchTerm: string, config?: WebToolsConf
       logger.warn({ provider: provider.type, error: (e as Error).message }, '[WEB] search provider failed')
     }
   }
-  return fallbackToDuckDuckGo(enabled, failures, searchTerm, cfg.maxResults)
+  return fallbackToDuckDuckGo(fetch, enabled, failures, searchTerm, cfg.maxResults)
 }

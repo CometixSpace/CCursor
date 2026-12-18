@@ -31,6 +31,18 @@ export function WebToolsButton() {
 export function WebToolsDialog() {
   return (
     <Modal showExpr="$store.app.webToolsOpen" title="Web Tools">
+      <div class="wt-proxy">
+        <label for="wt-proxy-url">Proxy URL</label>
+        <input
+          id="wt-proxy-url"
+          type="text"
+          placeholder="http://127.0.0.1:7890"
+          title="HTTP(S) proxy for Search and Fetch. Leave blank to connect directly."
+          x-bind:value="$store.app.webTools?.proxyUrl || ''"
+          x-on:input="$store.app.setWebProxyUrl($event.target.value)"
+          autocomplete="off"
+        />
+      </div>
       <div class="wt-tabs">
         <button
           class="wt-tab"
