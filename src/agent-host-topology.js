@@ -2,7 +2,9 @@
  * Agent Host 拓扑守卫 (Cursor 3.13+, renderer: desktop + glass).
  *
  * Cursor 在窗口启动时决定一次 agent 拓扑 (CursorAgentHostEnablementService):
- *   this._agentHostEnabled = (cursor_agent_host gate || 私有推理 || 本地 token) && 远端工作区策略
+ *   3.13–3.29: this._agentHostEnabled = (cursor_agent_host gate || 私有推理 || 本地 token) && 远端工作区策略
+ *   3.30+:     this._topologyEnabled  = 同样的条件, 但不含远端工作区策略; 策略改在读取时判断:
+ *              isCursorAgentHostEnabled() = _topologyEnabled && (glass 窗口 || 策略未拒绝)
  *   - true  → extension-host 实现: 由 cursor-agent-host 扩展执行 turn
  *   - false → legacy 实现: 经本地 cursor-always-local 发出 RunSSE (Cursor++ 可拦截)
  * 开关与 cursor-agent-host 扩展同在 3.13.25 引入; gate 内置默认 false, 由服务端 Statsig 灰度开启 (3.23 前后)。
@@ -17,8 +19,12 @@
  * 改写: 把赋值右侧交给 hook payload 的 __byokAgentHostTopology 决定 (见 patch-inject.js),
  * 仅「远端窗口 + BYOK 开」时返回 false; 本地窗口与 BYOK 关闭时原值不变。
  *
- *   this._agentHostEnabled=RHS
+ *   this._agentHostEnabled=RHS                (3.30+ 为 this._topologyEnabled=RHS, 改写方式相同)
  *   ⇒ this._agentHostEnabled=(globalThis.__byokAgentHostTopology?globalThis.__byokAgentHostTopology(RHS):RHS)
+ *
+ * 3.30+ 改写 _topologyEnabled 同样生效: isCursorAgentHostEnabled() 以它为前提, 守卫返回 false 时恒为 false;
+ * AgentHostService 实现的选择、扩展过滤器 cursorAgentHostEnabled、传给扩展宿主的
+ * environment.cursorAgentHostEnabled 都读这个 getter。
  *
  * Cursor 紧随其后的日志 "effective agent-host topology is …" 读取的是改写后的最终值,
  * renderer.log 如实反映守卫的决定。
