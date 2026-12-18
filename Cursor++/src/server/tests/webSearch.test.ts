@@ -114,6 +114,20 @@ describe('串行', () => {
   })
 })
 
+it('请求 Exa 时限制 highlights 长度和句数, 返回超长时按拼接后的长度截断', async () => {
+  const prefix = 'x'.repeat(1_493)
+  routes['https://api.exa.ai/'] = () => json({
+    results: [
+      { title: 'A', url: 'https://a.example/', highlights: ['first', 'a'.repeat(2_000)] },
+      { title: 'B', url: 'https://b.example/', highlights: ['first', `${prefix}🌍more`] },
+    ],
+  })
+  const refs = await performWebSearch('q', config([provider('exa')], false))
+  expect(JSON.parse(String(calls[0].init?.body)).contents).toEqual({ highlights: { maxCharacters: 1500, numSentences: 4 } })
+  expect(refs[0].chunk).toBe(`first\n${'a'.repeat(1_494)}`)
+  expect(refs[1].chunk).toBe(`first\n${prefix}`)
+})
+
 describe('firecrawl', () => {
   const firecrawlData = { data: [{ title: 'F', url: 'https://f.example/1', description: '' }] }
 

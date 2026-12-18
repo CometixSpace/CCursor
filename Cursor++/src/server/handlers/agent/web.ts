@@ -264,10 +264,11 @@ async function searchDuckDuckGo(searchTerm: string, max: number): Promise<Search
 }
 
 async function searchExa(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
+  const highlights = { maxCharacters: 1500, numSentences: 4 }
   const res = await fetch('https://api.exa.ai/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-    body: JSON.stringify({ query: searchTerm, numResults: max, contents: { highlights: true } }),
+    body: JSON.stringify({ query: searchTerm, numResults: max, contents: { highlights } }),
     signal: AbortSignal.timeout(15_000),
   })
   if (!res.ok)
@@ -276,7 +277,8 @@ async function searchExa(apiKey: string, searchTerm: string, max: number): Promi
   return (json.results || []).map((r: any) => ({
     title: r.title || '',
     url: r.url || '',
-    chunk: r.highlights?.join('\n') || r.summary || r.text?.slice(0, 1000) || '',
+    chunk: (r.highlights?.join('\n') || r.summary || r.text?.slice(0, 1000) || '')
+      .slice(0, highlights.maxCharacters).replace(/[\uD800-\uDBFF]$/, ''),
   })).filter((r: SearchRef) => r.title && r.url)
 }
 

@@ -7,6 +7,7 @@ import { finalizeExecTool } from '../handlers/agent/execRuntime'
 import { finalizeInteractionTool } from '../handlers/agent/interactionRuntime'
 import { createEphemeralSession, pushSessionMessage } from '../handlers/agent/session'
 import { finalizeToolCall } from '../handlers/agent/toolLifecycle'
+import { buildToolResultText } from '../handlers/agent/toolResults'
 import { runToolCall } from '../handlers/agent/toolRuntime'
 import { AgentRunAbortedError } from '../handlers/agent/wait'
 import { anthropicStateStrategy } from '../handlers/llm/stateStrategy'
@@ -850,6 +851,7 @@ it('runToolCall does not inject workspace workingDirectory into shell tool args 
 it('finalizeToolCall normalizes result, appends pending tool result, and returns completion frame', () => {
   const messages: LLMMessage[] = []
   const roundContext = createTestRoundContext(anthropicStateStrategy)
+  const reference = { title: 'web', url: 'https://example.com/x', chunk: 'cursor byok' }
 
   const finalized = finalizeToolCall({
     roundContext,
@@ -858,19 +860,81 @@ it('finalizeToolCall normalizes result, appends pending tool result, and returns
     toolName: 'web_search',
     callId: 'call-1',
     startedArgs: { searchTerm: 'cursor byok', toolCallId: 'call-1' },
-    rawToolResult: { result: { case: 'success', value: { references: [{ title: 'web', url: 'https://example.com/x', chunk: 'cursor byok' }] } } },
+    rawToolResult: { result: { case: 'success', value: { references: [{ ...reference, score: 1 }] } } },
     input: { searchTerm: 'cursor byok' },
     modelCallId: 'model-1',
   })
 
-  expect(finalized.toolResult.result.case).toBe('success')
+  expect(finalized.toolResult.result).toStrictEqual({ case: 'success', value: { references: [reference] } })
   expect(roundContext.pendingToolResults.length).toBe(1)
   expect(roundContext.pendingToolResults[0]?.toolUseId).toBe('call-1')
-  expect(roundContext.pendingToolResults[0]?.content ?? '').toMatch(/example\.com\/x/)
+  expect(roundContext.pendingToolResults[0].content).toBe('Query: cursor byok\nResults: 1\n\n[1] web\nhttps://example.com/x\ncursor byok')
   expect(finalized.frame.message.case).toBe('interactionUpdate')
   if (finalized.frame.message.case !== 'interactionUpdate')
     throw new Error('unexpected case')
   expect(finalized.frame.message.value.message.case).toBe('toolCallCompleted')
+})
+
+it('搜索结果先保留全部标题和 URL, 短摘要用不完的篇幅由长摘要平分', () => {
+  const references = Array.from({ length: 25 }, (_, i) => ({
+    title: `Page ${i + 1}`,
+    url: `https://example.com/${i + 1}`,
+    chunk: i < 20 ? 'x'.repeat(20_000) : 'short',
+  }))
+  const text = buildToolResultText('webSearchToolCall', { result: { case: 'success', value: { references } } }, { search_term: 'q' })
+  expect(text.length).toBeLessThanOrEqual(28_000)
+  const [heading, ...results] = text.split('\n\n')
+  expect(heading).toBe('Query: q\nResults: 25')
+  expect(results).toHaveLength(references.length)
+  for (const [i, ref] of references.entries()) {
+    const [title, url, chunk] = results[i].split('\n')
+    expect(title).toBe(`[${i + 1}] ${ref.title}`)
+    expect(url).toBe(ref.url)
+    if (ref.chunk === 'short') {
+      expect(chunk).toBe('short')
+    }
+    else {
+      expect(chunk.length).toBeGreaterThan(1_300)
+      expect(chunk.length).toBeLessThanOrEqual(1_500)
+    }
+  }
+})
+
+it('单条搜索摘要最多 1500 字符, 不截断代理对', () => {
+  const chunk = 'x'.repeat(1_498)
+  const references = [{ title: 'Page', url: 'https://example.com', chunk: `${chunk}🌍more` }]
+  const text = buildToolResultText('webSearchToolCall', { result: { case: 'success', value: { references } } }, { searchTerm: 'q' })
+  expect(text).toBe(`Query: q\nResults: 1\n\n[1] Page\nhttps://example.com\n${chunk}…`)
+})
+
+it('抓取网页只截断给模型的 Markdown, 保留换行、引号和完整的 protobuf 结果', () => {
+  const url = 'https://example.com/doc'
+  const header = `URL: ${url}\n\n`
+  const body = '# Title\n\n> "quoted"\n'.padEnd(32_000 - header.length - 2, 'x')
+  const value = { url, markdown: `${body}🌍more`, outputLocation: { filePath: 'doc.md' } }
+  const finalized = finalizeToolCall({
+    roundContext: createTestRoundContext(anthropicStateStrategy),
+    messages: [],
+    cursorToolType: 'webFetchToolCall',
+    toolName: 'WebFetch',
+    callId: 'fetch',
+    startedArgs: { url, toolCallId: 'fetch' },
+    rawToolResult: { result: { case: 'success', value } },
+    input: { url },
+    modelCallId: 'model-fetch',
+  })
+  expect(finalized.resultText).toBe(`${header}${body}…`)
+  expect(finalized.toolResult.result).toStrictEqual({ case: 'success', value })
+})
+
+it.each([
+  ['webSearchToolCall', 'WebSearch'],
+  ['webFetchToolCall', 'WebFetch'],
+])('%s 直接说明失败或拒绝原因', (type, name) => {
+  const error = { case: 'error', value: { error: 'timeout' } }
+  const rejected = { case: 'rejected', value: { reason: 'denied' } }
+  expect(buildToolResultText(type, { result: error }, {})).toBe(`${name} error: timeout`)
+  expect(buildToolResultText(type, { result: rejected }, {})).toBe(`${name} rejected: denied`)
 })
 
 it('read injects matching Cursor Rules and suggests matching Skills only once', () => {

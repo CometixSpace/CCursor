@@ -116,7 +116,7 @@ export function buildToolResultText(
         ?? buildAwaitToolResultText(cursorToolType, resultCaseName, value)
         ?? buildSearchToolResultText(cursorToolType, resultCaseName, value, input)
         ?? buildFileToolResultText(cursorToolType, resultCaseName, value, input)
-        ?? buildInteractionToolResultText(cursorToolType, toolResult, resultCaseName, value)
+        ?? buildInteractionToolResultText(cursorToolType, toolResult, resultCaseName, value, input)
         ?? (cursorToolType === 'taskToolCall' ? buildTaskToolResultText(resultCaseName, value) : null)
         ?? (cursorToolType === 'communicateUpdateToolCall' ? 'Progress update recorded.' : null)
         ?? buildMcpToolResultText(cursorToolType, resultCaseName, value)
