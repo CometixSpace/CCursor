@@ -63,9 +63,7 @@ const TRIGGER_LOG = '[AGENT] auto-summarize: threshold exceeded, triggering inli
 /**
  * 记录触发了自动压缩判定的轮次 (round 从 0 起)。
  *
- * 只看触发判定, 不看摘要请求是否发出: 现有切分 (planCompaction) 在纯工具链历史里会把尾窗
- * 一路扩到第一条用户消息, 切不出可摘要的内容 ("nothing to compact") —— 这是另一个问题,
- * 留给按官方 partitionMessages 重做的压缩切分。
+ * 只看触发判定; 摘要请求是否真的发出看 stubModel 的 compactedAfter。
  */
 function watchCompactionTriggers(): number[] {
   const rounds: number[] = []
@@ -166,6 +164,26 @@ it('compacts a history that can be split (plain-text turns before the current to
 
   expect(triggeredRounds).toEqual([0])
   expect(compactedAfter).toEqual([1])
+})
+
+it('compacts a fresh conversation that is one long tool chain, keeping the request ahead of the summary', async () => {
+  // 没有既有历史, 只有这一轮的请求和工具链。旧切分在这里 "nothing to compact";
+  // 按官方切分是全量摘要, 留下这条请求, 这一轮还没结束所以摘要排在它后面, 模型读完摘要接着做
+  const answer = (attempt: number) => attempt <= 2 ? callTools(attempt === 1 ? 1_000 : 165_000, todoWrite(`call_${attempt}`)) : reply('done')
+
+  const { triggeredRounds, compactedAfter, conversationRequests } = await run('large-output', answer)
+
+  expect(triggeredRounds).toEqual([1])
+  expect(compactedAfter).toEqual([2])
+  const afterCompaction = conversationRequests[2].messages
+  const summary = afterCompaction.at(-1)
+  expect(summary?.role).toBe('user')
+  expect(String(summary?.content)).toMatch(/^\[Previous conversation summary\]: - summary/)
+  const request = afterCompaction.at(-2)
+  expect(request?.role).toBe('user')
+  expect(String(request?.content)).toContain('<user_query>\ndo the work\n</user_query>')
+  // 工具链全部进了摘要
+  expect(afterCompaction.some(m => m.role === 'tool' || m.role === 'assistant')).toBe(false)
 })
 
 it('skips inline compaction when some history blobs cannot be resolved', async () => {

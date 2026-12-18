@@ -7,7 +7,7 @@ import { clampTokenDetails, computeContextUsagePercent } from './usage';
 import { isAgentRunAbortedError, STREAM_IDLE_TICK, withIdleTicks } from './wait';
 import { resolveProviderRuntime } from '../llm';
 import { hydrateHistoryEntries, repairHistoryEntries } from './historyManager';
-import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy';
+import { buildSummaryCarrierMessage, createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy';
 import { buildDeterministicSummaryText, computeDeterministicFallbackMaxChars } from './deterministicSummary';
 import { executePreCompactHook } from './hookRuntime';
 import { persistConversationCheckpoint } from '../../database/checkpoints';
@@ -22,7 +22,8 @@ export async function* handleSummarizeAction(
     const hydratedHistoryEntries = hydrateHistoryEntries(parsed.historyBlobIds);
     const missingHistoryBlobs = Math.max(0, parsed.historyBlobIds.length - hydratedHistoryEntries.length);
     const historyEntries = repairHistoryEntries(hydratedHistoryEntries);
-    const compactionPlan = planCompaction(historyEntries);
+    // 手动 /summarize 全量摘要, 不留尾窗 (官方 summarizeAction 在默认 summarizeActionMode "full" 下传 fullSummarization: true)
+    const compactionPlan = planCompaction(historyEntries, { fullSummarization: true });
     const currentTokenDetails = clampTokenDetails(
         parsed.historyTokenDetails?.usedTokens ?? estimateMessagesTokens(historyEntries.map(entry => entry.message)),
         parsed.historyTokenDetails?.maxTokens ?? parsed.contextTokenLimit ?? route.contextTokenLimit,
@@ -227,7 +228,7 @@ export async function* handleSummarizeAction(
     const compactedUsedTokens = clampTokenDetails(
         estimateMessagesTokens([
             ...compactionPlan.leading.map(entry => entry.message),
-            { role: 'assistant', content: `Previous conversation summary:\n${artifacts.summaryText}` },
+            buildSummaryCarrierMessage(artifacts.summaryText),
             ...compactionPlan.keepTail.map(entry => entry.message),
         ]),
         currentTokenDetails.maxTokens,

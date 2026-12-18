@@ -106,23 +106,23 @@ describe('手动 /summarize 的失败分支', () => {
 
   it('模型正常返回: 用模型的摘要', async () => {
     const { summary } = await summarizeWith(() => reply('- model summary'))
-    expect(summary).toBe('Previous conversation summary:\n- model summary')
+    expect(summary).toBe('[Previous conversation summary]: - model summary')
   })
 
   it('模型出错: 确定性降级, 摘要是部分转录而不是前 12 行', async () => {
     const { summary } = await summarizeWith(() => (async function* () {
       throw new Error('upstream 500')
     })())
-    expect(summary?.startsWith(`Previous conversation summary:\n${PREAMBLE_HEAD}`)).toBe(true)
-    // 被摘要的是切分出的前 4 条 (尾窗保留最后 6 条), 全部原样进入转录
+    expect(summary?.startsWith(`[Previous conversation summary]: ${PREAMBLE_HEAD}`)).toBe(true)
+    // 手动 /summarize 全量摘要: 10 条全部进入转录 (约 20K 字符, 在 50K 预算内原样保留)
     expect(summary).toContain('user: message 0:')
     expect(summary).toContain('assistant: message 1:')
-    expect(summary).not.toContain('message 4:')
+    expect(summary).toContain('assistant: message 9:')
   })
 
   it('模型返回空摘要: 同样降级', async () => {
     const { summary } = await summarizeWith(() => reply('   '))
-    expect(summary?.startsWith(`Previous conversation summary:\n${PREAMBLE_HEAD}`)).toBe(true)
+    expect(summary?.startsWith(`[Previous conversation summary]: ${PREAMBLE_HEAD}`)).toBe(true)
   })
 
   it('取消: 不降级、不写摘要, 保留原历史', async () => {

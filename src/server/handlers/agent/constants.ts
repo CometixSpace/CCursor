@@ -39,11 +39,3 @@ export const SHELL_TIMEOUT_BEHAVIOR_BACKGROUND = 2;
 // 下一个 heartbeat 将触发 "Generating response" 状态显示。
 // 避免兼容性较差的模型提供商 (如 GLM 不流式 tool_use) 导致 UI 看起来卡死。
 export const IDLE_HINT_AFTER_MS = 3_000;
-
-// Heuristic compaction policy:
-// preserve more recent turns uncompressed so continuation quality keeps short-term state.
-// These values are local policy choices, not protocol-defined by Cursor.
-export const COMPACTION_MEDIUM_BODY_THRESHOLD = 2;
-export const COMPACTION_MEDIUM_BODY_KEEP_TAIL = 2;
-export const COMPACTION_LONG_BODY_THRESHOLD = 8;
-export const COMPACTION_LONG_BODY_KEEP_TAIL = 6;

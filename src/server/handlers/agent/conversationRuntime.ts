@@ -11,7 +11,7 @@ import { decodeBlob } from './blob'
 import { cacheBlob, getCachedBlob } from './blobStore'
 import { emitFinalCheckpoint, emitRollingCheckpoint } from './checkpointManager'
 import { ContextTokenTracker } from './tokenCounter'
-import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy'
+import { buildSummaryCarrierMessage, createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy'
 import { buildDeterministicSummaryText, computeDeterministicFallbackMaxChars } from './deterministicSummary'
 import { extractPlainTextContent, flushMessageBlobs, hydrateHistoryEntries, rebuildConversationHistory, repairHistoryEntries, sendAndCacheBlob } from './historyManager'
 import { buildMessages, workspaceUris } from './protocol'
@@ -546,7 +546,7 @@ async function* performInlineAutoSummarize(params: {
   if (historyEntries.length === 0)
     return null
 
-  const compactionPlan = planCompaction(historyEntries)
+  const compactionPlan = planCompaction(historyEntries, { contextWindowTokens: contextTokenLimit })
   if (compactionPlan.summarizeEntries.length === 0) {
     logger.info({ conversationId: parsed.conversationId }, '[AGENT] auto-summarize: nothing to compact')
     return null
@@ -644,7 +644,7 @@ async function* performInlineAutoSummarize(params: {
   const compactedTokenDetails = clampTokenDetails(
     estimateMessagesTokens([
       ...compactionPlan.leading.map(entry => entry.message),
-      { role: 'assistant', content: `Previous conversation summary:\n${artifacts.summaryText}` },
+      buildSummaryCarrierMessage(artifacts.summaryText),
       ...compactionPlan.keepTail.map(entry => entry.message),
     ]),
     contextTokenLimit,

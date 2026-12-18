@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { resetAgentDatabaseForTests } from '../database/sqlite'
 import { encodeBlob } from '../handlers/agent/blob'
 import { cacheBlob, resetBlobCacheForTests } from '../handlers/agent/blobStore'
-import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from '../handlers/agent/compactionStrategy'
+import { buildSummaryCarrierMessage, createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from '../handlers/agent/compactionStrategy'
 import { hydrateHistoryEntries, isSummaryBlobMessage } from '../handlers/agent/historyManager'
 import { autoCompactFailuresAfterSuccess, clampTokenDetails, computeContextUsagePercent, getAutoCompactThreshold, shouldTriggerCompaction } from '../handlers/agent/usage'
 
@@ -168,24 +168,124 @@ it('planCompaction preserves system and preamble in leading', () => {
 it('planCompaction keeps system+preamble in leading, compacts body', () => {
   // With system + preamble + 1 body entry:
   // leading = [system, preamble], body = [1 entry]
-  // body.length=1 <= MEDIUM(2), keepTailCount=0, summarizeCount=1
-  // So even a single body entry gets marked for summarize
+  // 唯一的请求在最前 (下标 0 ≤ 1) → 全量摘要; 它又是最后一条, 不单独留作尾窗
   const entries = makeHistoryEntries(1, { withSystem: true, withPreamble: true })
   const plan = planCompaction(entries)
 
   expect(plan.leading.length).toBe(2) // system + preamble
-  expect(plan.summarizeEntries.length + plan.keepTail.length).toBe(1)
+  expect(plan.summarizeEntries.length).toBe(1)
+  expect(plan.keepTail).toEqual([])
 })
 
-it('planCompaction splits medium conversations correctly', () => {
+/** 任意形态的历史条目 (raw 默认同 message; 摘要载体之类需要 raw 标记的另给) */
+function entryOf(index: number, message: LLMMessage, raw?: Record<string, unknown>): HistoryEntry {
+  return { blobId: `blob-${index}`, raw: raw ?? { role: message.role, content: message.content as unknown }, message }
+}
+
+/** [system, user_info 前言, 一条请求, 然后 rounds 轮工具调用]; finished 时最后再接一条纯文本回复 */
+function toolChainEntries(rounds: number, finished: boolean): HistoryEntry[] {
+  const messages: LLMMessage[] = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: '<user_info>\nenv\n</user_info>' },
+    { role: 'user', content: '<user_query>\ndo the work\n</user_query>' },
+  ]
+  for (let i = 0; i < rounds; i++) {
+    messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: `t${i}`, name: 'Read', input: { path: `${i}.ts` } }] })
+    messages.push({ role: 'tool', content: `file ${i}`, toolCallId: `t${i}`, toolName: 'Read' })
+  }
+  if (finished)
+    messages.push({ role: 'assistant', content: 'done' })
+  return messages.map((message, index) => entryOf(index, message))
+}
+
+const blobIdsOf = (entries: HistoryEntry[]) => entries.map(entry => entry.blobId)
+
+it('planCompaction splits at the last request: it is summarized and also opens the kept tail', () => {
+  // body = [u1, a1, u2, a2, u3, a3], 最后一条请求 u3
   const entries = makeHistoryEntries(6, { withSystem: true })
-  // body = 6 entries (excl system), body.length > MEDIUM_THRESHOLD(2)
   const plan = planCompaction(entries)
 
   expect(plan.leading.length).toBe(1) // system
-  expect(plan.summarizeEntries.length > 0).toBeTruthy()
-  expect(plan.keepTail.length >= 2).toBeTruthy()
-  expect(plan.summarizeEntries.length + plan.keepTail.length).toBe(6)
+  expect(blobIdsOf(plan.summarizeEntries)).toEqual(blobIdsOf(entries.slice(1, 6)))
+  expect(blobIdsOf(plan.keepTail)).toEqual(blobIdsOf(entries.slice(5)))
+  expect(plan.tailBeforeSummary).toBe(false)
+  expect(plan.windowTail).toBe(1)
+})
+
+it('planCompaction summarizes a tool chain that follows the first request, keeping the request ahead of the summary while the turn runs', () => {
+  // 旧实现在这里切不出内容 (nothing to compact): 尾窗避让工具配对, 一路扩到第一条请求
+  const entries = toolChainEntries(3, false)
+  const plan = planCompaction(entries)
+
+  expect(blobIdsOf(plan.leading)).toEqual(blobIdsOf(entries.slice(0, 2)))
+  expect(blobIdsOf(plan.summarizeEntries)).toEqual(blobIdsOf(entries.slice(2)))
+  expect(blobIdsOf(plan.keepTail)).toEqual([entries[2].blobId])
+  expect(plan.tailBeforeSummary).toBe(true)
+  expect(plan.windowTail).toBe(0)
+
+  const artifacts = createCompactionArtifacts({ plan, summaryText: '- read three files', previousSummaryArchiveIds: [] })
+  expect(artifacts.nextRootBlobIds).toEqual([entries[0].blobId, entries[1].blobId, entries[2].blobId, artifacts.summaryBlobId])
+})
+
+it('planCompaction puts the kept request after the summary once its turn has finished', () => {
+  const entries = toolChainEntries(3, true)
+  const plan = planCompaction(entries)
+
+  expect(blobIdsOf(plan.keepTail)).toEqual([entries[2].blobId])
+  expect(plan.tailBeforeSummary).toBe(false)
+
+  const artifacts = createCompactionArtifacts({ plan, summaryText: '- done', previousSummaryArchiveIds: [] })
+  expect(artifacts.nextRootBlobIds).toEqual([entries[0].blobId, entries[1].blobId, artifacts.summaryBlobId, entries[2].blobId])
+})
+
+it('planCompaction with fullSummarization summarizes everything and keeps no tail', () => {
+  const entries = makeHistoryEntries(6, { withSystem: true })
+  const plan = planCompaction(entries, { fullSummarization: true })
+
+  expect(blobIdsOf(plan.summarizeEntries)).toEqual(blobIdsOf(entries.slice(1)))
+  expect(plan.keepTail).toEqual([])
+})
+
+it('planCompaction falls back to full summarization when the tail alone would fill the context window', () => {
+  const entries = makeHistoryEntries(6, { withSystem: true })
+
+  // 尾窗 [u3, a3] 约 240 token: 窗口 1M 时照常切分, 窗口 50 时改为全量, 仍单独留下 u3
+  expect(blobIdsOf(planCompaction(entries, { contextWindowTokens: 1_000_000 }).keepTail)).toEqual(blobIdsOf(entries.slice(5)))
+  const plan = planCompaction(entries, { contextWindowTokens: 50 })
+  expect(blobIdsOf(plan.summarizeEntries)).toEqual(blobIdsOf(entries.slice(1)))
+  expect(blobIdsOf(plan.keepTail)).toEqual([entries[5].blobId])
+  expect(plan.tailBeforeSummary).toBe(false)
+})
+
+it('planCompaction does not take a reminder-only user message as the request', () => {
+  const entries = [
+    entryOf(0, { role: 'system', content: 'sys' }),
+    entryOf(1, { role: 'user', content: 'u1' }),
+    entryOf(2, { role: 'assistant', content: 'a1' }),
+    entryOf(3, { role: 'user', content: 'u2' }),
+    entryOf(4, { role: 'assistant', content: 'a2' }),
+    entryOf(5, { role: 'user', content: '<system_reminder>\nkeep going\n</system_reminder>' }),
+    entryOf(6, { role: 'assistant', content: 'a3' }),
+  ]
+  const plan = planCompaction(entries)
+
+  expect(blobIdsOf(plan.keepTail)).toEqual(blobIdsOf(entries.slice(3)))
+})
+
+it('planCompaction summarizes everything when a previous summary sits after the last request', () => {
+  const summary: LLMMessage = { role: 'assistant', content: 'Previous conversation summary:\n- earlier' }
+  const entries = [
+    entryOf(0, { role: 'system', content: 'sys' }),
+    entryOf(1, { role: 'user', content: 'u1' }),
+    entryOf(2, { role: 'assistant', content: 'a1' }),
+    entryOf(3, { role: 'user', content: 'u2' }),
+    entryOf(4, summary, { role: 'assistant', content: summary.content as unknown, providerOptions: { cursor: { isSummary: true } } }),
+    entryOf(5, { role: 'assistant', content: 'a2' }),
+  ]
+  const plan = planCompaction(entries)
+
+  expect(blobIdsOf(plan.summarizeEntries)).toEqual(blobIdsOf(entries.slice(1)))
+  expect(blobIdsOf(plan.keepTail)).toEqual([entries[3].blobId])
 })
 
 // ─── createCompactionArtifacts tests ───
@@ -321,7 +421,7 @@ it('end-to-end: compaction reduces blob count and token estimate', () => {
 
   const compactedTokenEstimate = estimateMessagesTokens([
     ...plan.leading.map(e => e.message),
-    { role: 'assistant', content: `Previous conversation summary:\n${artifacts.summaryText}` },
+    buildSummaryCarrierMessage(artifacts.summaryText),
     ...plan.keepTail.map(e => e.message),
   ])
 
