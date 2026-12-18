@@ -556,6 +556,8 @@ async function* performInlineAutoSummarize(params: {
 
   let summaryText = ''
   try {
+    // 1M 窗口的摘要输入可远超 200K: 不带 context-1m beta 会被 API 以超长拒绝, 压缩必然失败
+    const summaryBetas = route.summaryAnthropicBetas(contextTokenLimit)
     const llmStream = route.provider.stream({
       model: route.model,
       thinking: false,
@@ -563,6 +565,7 @@ async function* performInlineAutoSummarize(params: {
         { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
         { role: 'user', content: buildSummaryUserMessage(summarySourceText) },
       ],
+      ...(summaryBetas ? { anthropicBetas: summaryBetas } : {}),
     })
 
     // 首 token 前 / 推理期 SSE 静默会被客户端 stall detector 判死: 空闲时补发 heartbeat

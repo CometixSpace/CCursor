@@ -145,6 +145,9 @@ export async function* handleSummarizeAction(
     }, '[SUMMARIZE] LLM summary starting');
 
     try {
+        // 1M 窗口的摘要输入可远超 200K: 不带 context-1m beta 会被 API 以超长拒绝。
+        // 窗口口径与 run 路径一致 (parsed.contextTokenLimit ?? route.contextTokenLimit)
+        const summaryBetas = route.summaryAnthropicBetas(parsed.contextTokenLimit ?? route.contextTokenLimit);
         const llmStream = route.provider.stream({
             model: route.model,
             thinking: false,
@@ -152,6 +155,7 @@ export async function* handleSummarizeAction(
                 { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
                 { role: 'user', content: buildSummaryUserMessage(summarySourceText) },
             ],
+            ...(summaryBetas ? { anthropicBetas: summaryBetas } : {}),
         });
 
         // LLM 生成期间持续 yield heartbeat, 防止客户端 stall detector 误判 ——
