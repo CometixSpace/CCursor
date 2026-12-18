@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Mock knowledgeBaseStore 里 listKnowledgeItems 让 parseRunRequest 看到可控的 items。
 // 必须在 import parseRunRequest 之前就 mock,否则模块级引用拿到的是真实实现。
@@ -34,6 +34,12 @@ function kbItem(knowledge: string, title = 'K'): { id: string, knowledge: string
 }
 
 describe('parseRunRequest — knowledge-base injection into userRules', () => {
+  // 首次 import 要冷加载 protocol 的整棵依赖 (含 gen 下十万行级的 proto 代码), 全量并行跑时
+  // 可超过单个用例 5s 的默认时限; 在钩子里预热 (单独给足时限), 时间不再算进第一个用例
+  beforeAll(async () => {
+    await loadParse()
+  }, 30_000)
+
   beforeEach(() => {
     currentItems = []
   })
