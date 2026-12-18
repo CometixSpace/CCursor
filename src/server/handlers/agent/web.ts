@@ -356,6 +356,62 @@ async function searchFirecrawl(apiKey: string, searchTerm: string, max: number, 
   })).filter((r: SearchRef) => r.title && r.url)
 }
 
+async function searchSerper(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
+  const res = await fetch('https://google.serper.dev/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-API-KEY': apiKey },
+    body: JSON.stringify({ q: searchTerm, num: max }),
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (!res.ok)
+    throw new Error(`Serper search failed: ${res.status}`)
+  const json = await res.json() as any
+  return (json.organic || []).map((r: any) => ({
+    title: r.title || '',
+    url: r.link || '',
+    chunk: (r.snippet || '').slice(0, 1000),
+  })).filter((r: SearchRef) => r.title && r.url)
+}
+
+async function searchBocha(apiKey: string, searchTerm: string, max: number): Promise<SearchRef[]> {
+  const res = await fetch('https://api.bochaai.com/v1/web-search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+    body: JSON.stringify({ query: searchTerm, count: max, summary: true }),
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (!res.ok)
+    throw new Error(`Bocha search failed: ${res.status}`)
+  const json = await res.json() as any
+  return (json.data?.webPages?.value || []).map((r: any) => ({
+    title: r.name || '',
+    url: r.url || '',
+    chunk: (r.summary || r.snippet || '').slice(0, 1000),
+  })).filter((r: SearchRef) => r.title && r.url)
+}
+
+async function searchSearxng(baseUrl: string, searchTerm: string, max: number, apiKey?: string): Promise<SearchRef[]> {
+  const base = baseUrl.trim().replace(/\/+$/, '')
+  if (!/^https?:\/\//i.test(base))
+    throw new Error('SearXNG baseUrl must start with http:// or https://')
+  const headers: Record<string, string> = { 'Accept': 'application/json' }
+  if (apiKey)
+    headers.Authorization = `Bearer ${apiKey}`
+  const params = new URLSearchParams({ format: 'json', q: searchTerm })
+  const res = await fetch(`${base}/search?${params}`, {
+    headers,
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (!res.ok)
+    throw new Error(`SearXNG search failed: ${res.status}`)
+  const json = await res.json() as any
+  return (json.results || []).map((r: any) => ({
+    title: r.title || '',
+    url: r.url || '',
+    chunk: (r.content || '').slice(0, 1000),
+  })).filter((r: SearchRef) => r.title && r.url).slice(0, max)
+}
+
 async function searchWithProvider(provider: SearchProviderEntry, searchTerm: string, max: number): Promise<SearchRef[]> {
   switch (provider.type) {
     case 'duckduckgo': return searchDuckDuckGo(searchTerm, max)
@@ -364,6 +420,9 @@ async function searchWithProvider(provider: SearchProviderEntry, searchTerm: str
     case 'brave': return searchBrave(provider.apiKey!, searchTerm, max)
     case 'jina': return searchJina(provider.apiKey || '', searchTerm, max)
     case 'firecrawl': return searchFirecrawl(provider.apiKey!, searchTerm, max, provider.baseUrl)
+    case 'serper': return searchSerper(provider.apiKey!, searchTerm, max)
+    case 'bocha': return searchBocha(provider.apiKey!, searchTerm, max)
+    case 'searxng': return searchSearxng(provider.baseUrl || '', searchTerm, max, provider.apiKey)
     default: throw new Error(`unknown search provider: ${provider.type}`)
   }
 }
@@ -425,7 +484,9 @@ async function fallbackToDuckDuckGo(enabled: SearchProviderEntry[], failures: st
 
 export async function performWebSearch(searchTerm: string, config?: WebToolsConfig['search']): Promise<SearchRef[]> {
   const cfg = config ?? getSearchConfig()
-  const enabled = cfg.providers.filter(p => p.enabled && (p.type === 'duckduckgo' || p.apiKey))
+  const enabled = cfg.providers.filter(p => p.enabled && (
+    p.type === 'searxng' ? Boolean(p.baseUrl?.trim()) : p.type === 'duckduckgo' || p.apiKey
+  ))
   if (enabled.length === 0) {
     return searchDuckDuckGo(searchTerm, cfg.maxResults)
   }

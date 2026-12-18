@@ -290,14 +290,14 @@ export const MANAGED_SKILLS_FILE_NAME = 'managed-skills.json'
 
 // ── Web Tools (Search + Fetch) ──
 
-export type SearchProviderType = 'duckduckgo' | 'exa' | 'tavily' | 'brave' | 'jina' | 'firecrawl'
+export type SearchProviderType = 'duckduckgo' | 'exa' | 'tavily' | 'brave' | 'jina' | 'firecrawl' | 'serper' | 'bocha' | 'searxng'
 
 export interface SearchProviderEntry {
   id: string
   type: SearchProviderType
   enabled: boolean
   apiKey?: string
-  /** 仅 firecrawl: 自托管实例地址, 缺省 https://api.firecrawl.dev */
+  /** 自托管实例地址: firecrawl 缺省 https://api.firecrawl.dev, searxng 必填 */
   baseUrl?: string
 }
 
@@ -329,6 +329,9 @@ export const DEFAULT_WEB_TOOLS: WebToolsConfig = {
       { id: 'default-brave', type: 'brave', enabled: false },
       { id: 'default-jina', type: 'jina', enabled: false },
       { id: 'default-firecrawl', type: 'firecrawl', enabled: false },
+      { id: 'default-serper', type: 'serper', enabled: false },
+      { id: 'default-bocha', type: 'bocha', enabled: false },
+      { id: 'default-searxng', type: 'searxng', enabled: false },
     ],
     parallel: false,
     maxResults: 10,
