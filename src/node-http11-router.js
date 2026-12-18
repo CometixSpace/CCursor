@@ -21,9 +21,13 @@ export const HTTP11_ROUTER_SOURCE_MARKER = 'BYOK-HTTP11-ROUTER-V3';
 const ROUTER_BLOCK_RE = /\/\* (BYOK-HTTP11-ROUTER-V\d+) \*\/[\s\S]*?\/\* \1-END \*\/\n?/g;
 
 /**
- * @param {{ guardMarker: string, processLabel: string }} options
+ * sharedProcess: 进程为所有窗口共用 (agent-host-daemon)。这时不从 VSCODE_PROCESS_TITLE 取窗口号 ——
+ * 即使继承到了, 也只是拉起它的那个窗口; 带上它会把所有窗口的请求日志记到那个窗口名下,
+ * 那个窗口关闭后日志落进无人订阅的孤儿文件。不带窗口号时 BYOK server 按系统日志广播给所有窗口。
+ *
+ * @param {{ guardMarker: string, processLabel: string, sharedProcess?: boolean }} options
  */
-export function buildNodeHttp11RouterPayload({ guardMarker, processLabel }) {
+export function buildNodeHttp11RouterPayload({ guardMarker, processLabel, sharedProcess = false }) {
   const fallbackHost = JSON.stringify(DEFAULT_HOST);
   const fallbackPort = String(DEFAULT_PORT);
   const ccursorDir = JSON.stringify(CCURSOR_DIR_NAME);
@@ -44,7 +48,7 @@ export function buildNodeHttp11RouterPayload({ guardMarker, processLabel }) {
   var _directHttpRequest=(_http.__vscodeOriginal&&_http.__vscodeOriginal.request)||_proxyHttpRequest;
   var ROUTES_PATH=_path.join(_os.homedir(),${ccursorDir},${routesFile});
   var FALLBACK_HOST=${fallbackHost},FALLBACK_PORT=${fallbackPort};
-  var _title=String(process.env.VSCODE_PROCESS_TITLE||""),_widMatch=_title.match(/\\[(\\d+)-\\d+\\]/),WINDOW_ID=_widMatch?_widMatch[1]:null;
+  var _title=${sharedProcess ? '""' : 'String(process.env.VSCODE_PROCESS_TITLE||"")'},_widMatch=_title.match(/\\[(\\d+)-\\d+\\]/),WINDOW_ID=_widMatch?_widMatch[1]:null;
   var state={host:FALLBACK_HOST,port:FALLBACK_PORT,base:"http://"+FALLBACK_HOST+":"+FALLBACK_PORT,svcSet:new Set(),methodSet:new Set(),restSet:new Set(),ruleCount:0,restCount:0};
   function baseUrl(host,port){var h=String(host);if(h.indexOf(":")!==-1&&h.charAt(0)!=="[")h="["+h+"]";return"http://"+h+":"+port;}
   function emptyState(){return{host:FALLBACK_HOST,port:FALLBACK_PORT,base:baseUrl(FALLBACK_HOST,FALLBACK_PORT),svcSet:new Set(),methodSet:new Set(),restSet:new Set(),ruleCount:0,restCount:0,stamp:""};}

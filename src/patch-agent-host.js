@@ -137,6 +137,8 @@ function buildAgentHostDaemonRouter() {
   return buildNodeHttp11RouterPayload({
     guardMarker: AGENT_HOST_DAEMON_ROUTER_MARKER,
     processLabel: 'agent-host-daemon',
+    // daemon 为所有窗口共用, 不带窗口号 (见 buildNodeHttp11RouterPayload)
+    sharedProcess: true,
   });
 }
 
