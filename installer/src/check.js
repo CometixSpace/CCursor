@@ -1,5 +1,7 @@
 /**
  * ccursor check — dry-run verify all AST patch targets are matchable
+ *
+ * 有任何一项匹配不上 (或找不到 Cursor) 时退出码为 1, 脚本与跨版本批量核对可直接据此判断。
  */
 import { existsSync, readFileSync } from 'fs';
 import { findCursorPathsDetailed, formatDiagnostic } from './detect.js';
@@ -19,6 +21,7 @@ export async function check() {
     console.log(fail('Cursor installation not found'));
     console.log();
     console.log(formatDiagnostic(diagnostic));
+    process.exitCode = 1;
     return;
   }
 
@@ -124,5 +127,6 @@ export async function check() {
     console.log(ok('All patch targets matchable'));
   } else {
     console.log(fail('Some targets not matchable — install may fail'));
+    process.exitCode = 1;
   }
 }
