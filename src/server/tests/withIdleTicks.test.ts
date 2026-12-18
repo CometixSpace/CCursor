@@ -18,12 +18,13 @@ async function* slowSource(delays: number[]): AsyncGenerator<string> {
 
 it('emits idle ticks while waiting for the first event, then passes events through in order', async () => {
   const out: Array<string | typeof STREAM_IDLE_TICK> = []
-  for await (const item of withIdleTicks(slowSource([60, 0, 0]), 15))
+  for await (const item of withIdleTicks(slowSource([200, 0, 0]), 20))
     out.push(item)
 
   const events = out.filter(x => x !== STREAM_IDLE_TICK)
   expect(events).toEqual(['e0', 'e1', 'e2'])
-  // 首事件前 60ms / 间隔 15ms → 至少 2 个 tick, 且都出现在 e0 之前
+  // 首事件前 200ms / 间隔 20ms → 理论约 9 个 tick, 只要求至少 2 个 (全量并行时定时器会被推迟),
+  // 且都出现在 e0 之前
   const firstEvent = out.indexOf('e0')
   expect(out.slice(0, firstEvent).length).toBeGreaterThanOrEqual(2)
   expect(out.slice(0, firstEvent).every(x => x === STREAM_IDLE_TICK)).toBe(true)
