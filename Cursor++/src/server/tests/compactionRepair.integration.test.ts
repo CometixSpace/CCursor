@@ -49,16 +49,16 @@ function toEntries(messages: LLMMessage[]): HistoryEntry[] {
   return messages.map((message, index) => makeEntry(index, message))
 }
 
-it('diagnostic: summarize-path planCompaction can still split legacy anthropic assistant/tool_result boundary before repair', () => {
+it('diagnostic: before repair, a legacy anthropic tool_result (a user message) passes for the last request and opens the tail without its tool_use', () => {
   const entries = buildLegacyCompactionEntries()
   const plan = planCompaction(entries)
 
   expect(plan.leading.map(entry => entry.message.role)).toEqual(['system', 'user'])
-  expect(plan.summarizeEntries.at(-1)?.message.role).toBe('assistant')
-  expect(hasToolUse(plan.summarizeEntries.at(-1)!.message)).toBe(true)
+  expect(plan.summarizeEntries.some(entry => hasToolUse(entry.message))).toBe(true)
   expect(plan.keepTail[0]?.message.role).toBe('user')
   expect(Array.isArray(plan.keepTail[0]?.message.content)).toBe(true)
   expect(((plan.keepTail[0]?.message.content as LLMContentBlock[])[0] as Extract<LLMContentBlock, { type: 'tool_result' }>).type).toBe('tool_result')
+  expect(plan.keepTail.some(entry => hasToolUse(entry.message))).toBe(false)
 })
 
 it('after repairConversationHistory canonicalizes legacy anthropic tool results, planCompaction no longer splits the assistant/tool boundary', () => {

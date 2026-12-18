@@ -7,6 +7,7 @@ import { getServerConfig } from './server/config'
 import { getLogsDir, getProvidersFilePath, getSessionLogFilePath } from './server/config/paths'
 import { ensureProvidersFile, onProvidersChange, startProvidersWatcher, stopProvidersWatcher } from './server/config/providersStore'
 import { ensureRoutesFile, loadRoutes, onRoutesChange, requestByokMode, startRoutesWatcher, stopRoutesWatcher } from './server/config/routesStore'
+import { onWebToolsChange, startWebToolsWatcher, stopWebToolsWatcher } from './server/config/searchConfigStore'
 import { isLikelyWindowsMsvcMissing, preflightSupermarkdown, setSupermarkdownNativeErrorNotifier } from './server/handlers/agent/supermarkdown'
 import { resetProviderInstanceCache } from './server/handlers/llm/providerRuntime'
 import { initLogger } from './server/logger'
@@ -602,6 +603,7 @@ export async function activate(context: vscode.ExtensionContext) {
   // 文件监听: 其他实例修改配置时自动同步状态 + UI
   startRoutesWatcher()
   startProvidersWatcher()
+  startWebToolsWatcher()
   const disposeRoutesWatch = onRoutesChange(async () => {
     await refreshState()
     renderStatusBar()
@@ -617,7 +619,11 @@ export async function activate(context: vscode.ExtensionContext) {
     await refreshState()
     bumpRefreshSignal()
   })
-  context.subscriptions.push({ dispose: disposeRoutesWatch }, { dispose: disposeProvidersWatch })
+  // Web Tools 设置面板随之刷新; server 进程的缓存已由 reloadWebToolsFromDisk 更新
+  const disposeWebToolsWatch = onWebToolsChange(async () => {
+    await refreshState()
+  })
+  context.subscriptions.push({ dispose: disposeRoutesWatch }, { dispose: disposeProvidersWatch }, { dispose: disposeWebToolsWatch })
 
   // 初始化状态
   await refreshState()
@@ -663,6 +669,7 @@ export async function deactivate() {
   closeLogFileStream()
   stopRoutesWatcher()
   stopProvidersWatcher()
+  stopWebToolsWatcher()
   await stopServer()
   if (outputChannel)
     outputChannel.dispose()

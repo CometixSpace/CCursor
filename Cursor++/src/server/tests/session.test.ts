@@ -192,13 +192,13 @@ it('appendMessage decodes both hex string (data) and raw Uint8Array (dataBinary)
   const reqBin = 'bidi-append-bin-test'
   try {
     const sessionHex = getOrCreateSession(reqHex)
-    appendMessage(reqHex, hexPayload)
+    appendMessage(reqHex, hexPayload, 0)
     const msgHex = await waitForMessage(sessionHex, 200)
     expect(msgHex).toBeTruthy()
     expect('clientHeartbeat' in (msgHex ?? {})).toBe(true)
 
     const sessionBin = getOrCreateSession(reqBin)
-    appendMessage(reqBin, rawBytes)
+    appendMessage(reqBin, rawBytes, 0)
     const msgBin = await waitForMessage(sessionBin, 200)
     expect(msgBin).toBeTruthy()
     expect('clientHeartbeat' in (msgBin ?? {})).toBe(true)
@@ -235,6 +235,90 @@ it('bidiAppend via BidiService accepts Cursor 3.29+ dataBinary payloads over Con
     const msg = await waitForMessage(session, 500)
     expect(msg).toBeTruthy()
     expect('clientHeartbeat' in (msg ?? {})).toBe(true)
+  }
+  finally {
+    closeSession(requestId)
+  }
+})
+
+/** 以 execClientMessage.id 区分负载, 观察投递顺序 */
+function execPayload(id: number): Uint8Array {
+  return toBinary(AgentClientMessageSchema, create(AgentClientMessageSchema, {
+    message: { case: 'execClientMessage', value: { id } },
+  }))
+}
+
+function deliveredExecIds(requestId: string): unknown[] {
+  return getOrCreateSession(requestId).messages.map(m => (m.execClientMessage as { id?: number } | undefined)?.id)
+}
+
+it('appendMessage delivers out-of-order appends in appendSeqno order', () => {
+  const requestId = 'bidi-append-reorder'
+  try {
+    appendMessage(requestId, execPayload(3), 2)
+    appendMessage(requestId, execPayload(2), 1)
+    // seqno 0 未到, 后续序号只缓冲不投递
+    expect(deliveredExecIds(requestId)).toEqual([])
+    appendMessage(requestId, execPayload(1), 0)
+    expect(deliveredExecIds(requestId)).toEqual([1, 2, 3])
+
+    appendMessage(requestId, execPayload(5), 4)
+    expect(deliveredExecIds(requestId)).toEqual([1, 2, 3])
+    appendMessage(requestId, execPayload(4), 3)
+    expect(deliveredExecIds(requestId)).toEqual([1, 2, 3, 4, 5])
+  }
+  finally {
+    closeSession(requestId)
+  }
+})
+
+it('appendMessage drops retried appends whose seqno was already received', () => {
+  const requestId = 'bidi-append-dedupe'
+  try {
+    appendMessage(requestId, execPayload(1), 0)
+    // 已投递序号的重发
+    appendMessage(requestId, execPayload(1), 0)
+    appendMessage(requestId, execPayload(3), 2)
+    // 仍在缓冲中的序号的重发
+    appendMessage(requestId, execPayload(3), 2)
+    appendMessage(requestId, execPayload(2), 1)
+    expect(deliveredExecIds(requestId)).toEqual([1, 2, 3])
+  }
+  finally {
+    closeSession(requestId)
+  }
+})
+
+it('appendMessage advances past an undecodable append instead of stalling', () => {
+  const requestId = 'bidi-append-undecodable'
+  try {
+    appendMessage(requestId, execPayload(2), 1)
+    appendMessage(requestId, new Uint8Array([0xFF, 0xFF]), 0)
+    expect(deliveredExecIds(requestId)).toEqual([2])
+  }
+  finally {
+    closeSession(requestId)
+  }
+})
+
+it('bidiAppend via BidiService passes appendSeqno through and registers empty payloads', async () => {
+  const transport = createRouterTransport((router) => {
+    registerBidiService(router)
+  })
+  const client = createClient(BidiService, transport)
+  const requestId = 'bidi-service-seqno-test'
+  const append = (appendSeqno: bigint, dataBinary: Uint8Array) => client.bidiAppend(create(BidiAppendRequestSchema, {
+    requestId: create(BidiRequestIdSchema, { requestId }),
+    appendSeqno,
+    dataBinary,
+  }))
+
+  try {
+    await append(2n, execPayload(3))
+    await append(0n, new Uint8Array(0))
+    expect(deliveredExecIds(requestId)).toEqual([])
+    await append(1n, execPayload(2))
+    expect(deliveredExecIds(requestId)).toEqual([2, 3])
   }
   finally {
     closeSession(requestId)

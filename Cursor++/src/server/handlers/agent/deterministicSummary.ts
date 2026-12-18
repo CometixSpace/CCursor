@@ -47,7 +47,8 @@ function splitsSurrogatePair(text: string, index: number): boolean {
   return index > 0 && index < text.length && isHighSurrogate(text.charCodeAt(index - 1)) && isLowSurrogate(text.charCodeAt(index))
 }
 
-function truncateUtf16(text: string, maxUnits: number): string {
+/** 官方 utils truncateUtf16: 按 UTF-16 码元截断, 不拆开代理对 (WebSearch 结果的单条截断也用它) */
+export function truncateUtf16(text: string, maxUnits: number): string {
   if (maxUnits <= 0)
     return ''
   if (text.length <= maxUnits)

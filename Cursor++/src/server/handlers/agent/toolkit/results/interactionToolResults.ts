@@ -1,3 +1,5 @@
+import { truncateUtf16 } from '../../deterministicSummary';
+import { isTruncatedAtLimit, truncateWebFetchContent, WEB_FETCH_MAX_CONTENT_CHARS } from '../../web';
 import {
     arr,
     bool,
@@ -113,6 +115,49 @@ export function normalizeInteractionToolResult(
     }
 }
 
+/**
+ * WebSearch 单条结果内容的上限 (官方 web-search.js NO_DISK_INLINE_CAP_CHARS)。
+ * 官方超过 20KB 的页面另写入 agent-tools 文件; BYOK 在服务端执行, 没有本地文件可写, 只截断。
+ */
+const WEB_SEARCH_INLINE_CAP_CHARS = 30_000;
+
+/** 官方 web-search.js resultToString: 每条 Title / URL / Content, 以 --- 分隔 */
+function webSearchResultToString(resultCaseName: string, value: Record<string, unknown>): string {
+    switch (resultCaseName) {
+        case 'success':
+            return arr<Record<string, unknown>>(value.references).map((reference) => {
+                const url = str(reference.url);
+                return `Title: ${str(reference.title)}${url ? `\nURL: ${url}` : ''}\nContent: ${truncateUtf16(str(reference.chunk), WEB_SEARCH_INLINE_CAP_CHARS)}\n---\n`;
+            }).join('\n');
+        case 'error':
+            return `Error: ${str(value.error)}`;
+        case 'rejected':
+            return str(value.reason) ? `Web search rejected: ${str(value.reason)}` : 'The web search was rejected by the user.';
+        default:
+            return 'Unknown error';
+    }
+}
+
+/** 官方 web-fetch.js render (正文已在 performWebFetch 截断过, 这里只兜底) */
+function webFetchResultToString(resultCaseName: string, value: Record<string, unknown>): string {
+    switch (resultCaseName) {
+        case 'success': {
+            const markdown = str(value.markdown);
+            const content = isTruncatedAtLimit(markdown, WEB_FETCH_MAX_CONTENT_CHARS) ? markdown : truncateWebFetchContent(markdown, WEB_FETCH_MAX_CONTENT_CHARS);
+            return `# Content from ${str(value.url)}\n\n${content}`;
+        }
+        case 'error': {
+            const url = str(value.url);
+            const error = str(value.error);
+            return url ? `Error fetching URL ${url}: ${error}` : `Error: ${error}`;
+        }
+        case 'rejected':
+            return str(value.reason) ? `Web fetch rejected: ${str(value.reason)}` : 'The web fetch was rejected by the user.';
+        default:
+            return 'Unknown error';
+    }
+}
+
 export function buildInteractionToolResultText(
     cursorToolType: string,
     toolResult: ToolResultEnvelope,
@@ -127,8 +172,11 @@ export function buildInteractionToolResultText(
             }
             return `Update todos ${resultCaseName || 'error'}: ${JSON.stringify(value)}`;
         }
+        // 官方格式 (3.34.23 agent/tools/core): 此前是缩进 JSON 截到 12K, 后面的结果常被切在半截
         case 'webSearchToolCall':
+            return webSearchResultToString(resultCaseName, value);
         case 'webFetchToolCall':
+            return webFetchResultToString(resultCaseName, value);
         case 'askQuestionToolCall':
             return truncate(JSON.stringify(toolResult, null, 2), 12000);
         default:

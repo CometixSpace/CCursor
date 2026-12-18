@@ -64,6 +64,20 @@ function getCaCerts(): string[] {
 // ── Proxy Fetch ──
 
 /**
+ * 日志里的代理地址: 只留协议、主机与端口, 账号密码 (http://user:pass@host:port) 换成 ***。
+ * 代理不用路径与查询串, 一并去掉。
+ */
+export function redactProxyUrl(proxyUrl: string): string {
+  try {
+    const url = new URL(proxyUrl)
+    return `${url.protocol}//${url.username || url.password ? '***@' : ''}${url.host}`
+  }
+  catch {
+    return '<unparseable>'
+  }
+}
+
+/**
  * 返回独立于 VS Code proxy 设置的 fetch 函数供 LLM SDK 使用。
  *
  * 始终使用 undici 自己的 fetch + Agent/ProxyAgent，绕过 VS Code 的
@@ -80,7 +94,7 @@ export function createProxiedFetch(proxyUrl: string | undefined): typeof globalT
       uri: proxyUrl,
       requestTls: { ca },
     })
-    logger.info({ proxyUrl, caCount: ca.length }, '[PROXY] LLM fetch via proxy')
+    logger.info({ proxy: redactProxyUrl(proxyUrl), caCount: ca.length }, '[PROXY] LLM fetch via proxy')
     return ((input: any, init?: any) =>
       undiciFetch(input, { ...init, dispatcher })) as unknown as typeof globalThis.fetch
   }
