@@ -5,6 +5,7 @@
  * Alpine 响应式代理自动追踪 mutation → DOM 更新, 无需手动 render() / rebind。
  */
 import type { Alpine as AlpineType } from 'alpinejs'
+import type { SearchTestResult } from '../../server/handlers/agent/web'
 
 declare function acquireVsCodeApi(): { postMessage: (msg: any) => void, getState: () => any, setState: (s: any) => void }
 
@@ -85,7 +86,17 @@ export function initApp(Alpine: AlpineType) {
     webToolsOpen: false,
     webToolsTab: 'search' as 'search' | 'fetch',
     webTools: null as any,
+    searchTestQuery: 'Cursor IDE',
+    searchTest: {} as { requestId?: string, result?: SearchTestResult, error?: string },
 
+    testWebSearch() {
+      const query = this.searchTestQuery.trim()
+      if (!query || !this.webTools?.search || this.searchTest.requestId)
+        return
+      const requestId = uid('search')
+      this.searchTest = { requestId }
+      this.post('testWebSearch', { requestId, query, search: clone(this.webTools.search) })
+    },
     isSearchProviderEnabled(type: string): boolean {
       return this.webTools?.search?.providers?.find((p: any) => p.type === type)?.enabled ?? false
     },
@@ -896,6 +907,11 @@ export function initApp(Alpine: AlpineType) {
       }
       if (requestId)
         delete s.saveSnapshots[requestId]
+    }
+    else if (msg?.type === 'testWebSearchResult') {
+      if (!s.searchTest.requestId || msg.requestId !== s.searchTest.requestId)
+        return
+      s.searchTest = { result: msg.result, error: msg.error }
     }
     else if (msg?.type === 'remoteModelsResult') {
       const pid = msg.pid as string

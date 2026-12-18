@@ -161,6 +161,18 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           }
           break
         }
+        case 'testWebSearch': {
+          const reply = { type: 'testWebSearchResult', requestId: msg.requestId }
+          try {
+            const { testWebSearchProviders } = await import('../server/handlers/agent/web')
+            const result = await testWebSearchProviders(msg.query, msg.config?.search ?? msg.search)
+            webviewView.webview.postMessage({ ...reply, result })
+          }
+          catch (err) {
+            webviewView.webview.postMessage({ ...reply, error: err instanceof Error ? err.message : String(err) })
+          }
+          break
+        }
         case 'saveWebTools': {
           try {
             const { updateWebTools } = await import('../server/config/searchConfigStore')

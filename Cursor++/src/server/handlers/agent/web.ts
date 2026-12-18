@@ -405,6 +405,52 @@ function interleaveByRank(lists: SearchRef[][]): SearchRef[] {
   return out
 }
 
+export interface SearchTestResult {
+  diagnostics: Array<{
+    provider: SearchProviderEntry['type']
+    ok: boolean
+    elapsedMs: number
+    count: number
+    topDomain?: string
+    error?: string
+  }>
+  total: number
+}
+
+/** 只用面板草稿并行测试所有启用的引擎, 失败就地报告, 不回退到其他引擎。 */
+export async function testWebSearchProviders(query: string, draftSearchConfig: WebToolsConfig['search']): Promise<SearchTestResult> {
+  const { providers, maxResults } = draftSearchConfig
+  const enabled = providers.filter(p => p.enabled)
+  if (enabled.length === 0)
+    enabled.push({ id: 'default-ddg', type: 'duckduckgo', enabled: true })
+
+  const tests = await Promise.all(enabled.map(async (p) => {
+    const start = Date.now()
+    try {
+      const results = await searchWithProvider(p, query, maxResults)
+      const url = results[0]?.url
+      const topDomain = url && URL.canParse(url) ? new URL(url).hostname : undefined
+      return {
+        results,
+        diagnostic: { provider: p.type, ok: true, elapsedMs: Date.now() - start, count: results.length, topDomain },
+      }
+    }
+    catch (e) {
+      let error = e instanceof Error ? e.message : String(e)
+      for (const { apiKey } of providers) {
+        if (apiKey)
+          error = error.replaceAll(apiKey, '[redacted]')
+      }
+      return {
+        results: [],
+        diagnostic: { provider: p.type, ok: false, elapsedMs: Date.now() - start, count: 0, error: error.slice(0, 200) },
+      }
+    }
+  }))
+  const merged = interleaveByRank(tests.map(t => t.results))
+  return { diagnostics: tests.map(t => t.diagnostic), total: deduplicateResults(merged, maxResults).length }
+}
+
 /** 所有可用引擎都失败: 抛出汇总错误, 由工具结果如实告诉模型, 不能伪装成「没有搜到」 */
 function allProvidersFailed(failures: string[]): Error {
   return new Error(`All search providers failed — ${failures.join('; ')}`)

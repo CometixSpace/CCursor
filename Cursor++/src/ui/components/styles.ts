@@ -280,6 +280,10 @@ export const styles = /* css */ `
   .wt-tab { flex: 1; background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--vscode-foreground); padding: 6px 0; font-size: 12px; cursor: pointer; opacity: 0.6; min-width: auto; }
   .wt-tab.active { opacity: 1; border-bottom-color: var(--vscode-button-background, #d4875a); font-weight: 600; }
   .wt-tab:hover { opacity: 0.9; }
+  .modal-dialog:has(.search-test-bar) { overflow-y: auto; }
+  .search-test-bar label { margin: 0; white-space: nowrap; }
+  .search-test-bar input { min-width: 0; }
+  .search-test-report { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
   .search-providers { display: flex; flex-direction: column; gap: 0; }
   .search-provider-card { border-bottom: 1px solid var(--vscode-widget-border, rgba(255,255,255,.1)); padding: 8px 0; }
   .search-provider-card:last-of-type { border-bottom: none; }

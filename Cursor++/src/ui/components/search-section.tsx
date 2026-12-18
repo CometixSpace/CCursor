@@ -28,6 +28,46 @@ export function WebToolsButton() {
   )
 }
 
+function SearchTest() {
+  const names = Object.fromEntries(SEARCH_PROVIDERS.map(p => [p.type, p.name]))
+  return (
+    <div
+      x-data={JSON.stringify({ names })}
+      x-init="$watch('[$store.app.webToolsOpen, $store.app.webTools, $store.app.searchTestQuery]', () => $store.app.searchTest = {})"
+    >
+      <div class="row search-test-bar">
+        <label for="search-test-query">Test Search</label>
+        <input
+          id="search-test-query"
+          type="text"
+          x-model="$store.app.searchTestQuery"
+          {...{ 'x-on:keydown.enter.prevent': '$store.app.testWebSearch()' }}
+        />
+        <button
+          type="button"
+          title="Test every enabled provider without saving"
+          x-bind:disabled="!!$store.app.searchTest.requestId || !$store.app.searchTestQuery.trim() || !$store.app.webTools?.search"
+          x-on:click="$store.app.testWebSearch()"
+          x-text="$store.app.searchTest.requestId ? 'Testing…' : 'Test'"
+        >
+          Test
+        </button>
+      </div>
+      <div class="search-test-report" role="status">
+        <div class="err" x-show="$store.app.searchTest.error" x-text="$store.app.searchTest.error"></div>
+        <template x-for="(d, i) in ($store.app.searchTest.result?.diagnostics || [])" x-bind:key="i">
+          <div x-bind:class="{ err: !d.ok }">
+            <strong x-text="(names[d.provider] || d.provider) + (d.ok ? ' · OK' : ' · Failed')"></strong>
+            <span x-text="' · ' + d.elapsedMs + ' ms · '"></span>
+            <span x-text="d.ok ? d.count + (d.count === 1 ? ' result' : ' results') + (d.topDomain ? ' · ' + d.topDomain : '') : d.error"></span>
+          </div>
+        </template>
+        <strong x-show="$store.app.searchTest.result" x-text="'Merged results: ' + ($store.app.searchTest.result?.total ?? 0)"></strong>
+      </div>
+    </div>
+  )
+}
+
 export function WebToolsDialog() {
   return (
     <Modal showExpr="$store.app.webToolsOpen" title="Web Tools">
@@ -50,6 +90,7 @@ export function WebToolsDialog() {
 
       {/* ── Search Tab ── */}
       <div x-show="$store.app.webToolsTab === 'search'">
+        <SearchTest />
         <div class="search-providers">
           {SEARCH_PROVIDERS.map(sp => (
             <div class="search-provider-card" key={sp.type}>
