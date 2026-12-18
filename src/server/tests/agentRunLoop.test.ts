@@ -8,7 +8,7 @@ import { parseRunRequest } from '../handlers/agent/protocol'
 import { createEphemeralSession } from '../handlers/agent/session'
 import { logger } from '../logger'
 import { reply, stubModel } from './doubles'
-import { useTempAgentDatabase } from './helpers'
+import { longHistory, useTempAgentDatabase } from './helpers'
 
 /** 两个 200K 窗口的模型, 只差输出上限 (默认的 8192 / 配了 64000) */
 const PROVIDERS: ProvidersConfig = {
@@ -77,8 +77,8 @@ function watchCompactionTriggers(): number[] {
   return rounds
 }
 
-/** 在一个新会话里发一条消息并跑完整个循环, 模型由 answer 充当 (见 stubModel) */
-async function run(modelId: string, answer: ModelAnswer) {
+/** 在一个新会话里发一条消息并跑完整个循环, 模型由 answer 充当 (见 stubModel); history 为既有历史的 blobId */
+async function run(modelId: string, answer: ModelAnswer, history: string[] = []) {
   const triggeredRounds = watchCompactionTriggers()
   const model = { ...stubModel(modelId, answer), triggeredRounds }
   const session = createEphemeralSession(`run-loop-${Math.random()}`)
@@ -89,6 +89,8 @@ async function run(modelId: string, answer: ModelAnswer) {
       modelDetails: { modelId },
     },
   })
+  if (history.length > 0)
+    parsed.historyBlobIds = history
 
   for await (const _ of handleConversationRun(parsed, session)) {
     // 只关心模型收到了什么
@@ -154,4 +156,24 @@ it('takes the cache-inclusive prompt size as the reported usage (Anthropic cache
   const { triggeredRounds } = await run('large-output', answer)
 
   expect(triggeredRounds).toEqual([1])
+})
+
+it('compacts a history that can be split (plain-text turns before the current tool chain)', async () => {
+  // 既有历史是一段能切分的往来, 触发后应当真的发出摘要请求 —— 作为下一个用例的对照
+  const answer = (attempt: number) => attempt === 1 ? callTools(165_000, todoWrite('call_1')) : reply('done')
+
+  const { triggeredRounds, compactedAfter } = await run('large-output', answer, longHistory())
+
+  expect(triggeredRounds).toEqual([0])
+  expect(compactedAfter).toEqual([1])
+})
+
+it('skips inline compaction when some history blobs cannot be resolved', async () => {
+  // 取不到的 blob 不在 summarizeEntries 里, 压缩后的新 root 不再引用它们 = 永久丢失; 宁可不压
+  const answer = (attempt: number) => attempt === 1 ? callTools(165_000, todoWrite('call_1')) : reply('done')
+
+  const { triggeredRounds, compactedAfter } = await run('large-output', answer, [...longHistory(), 'missing-blob-id'])
+
+  expect(triggeredRounds).toEqual([0])
+  expect(compactedAfter).toEqual([])
 })

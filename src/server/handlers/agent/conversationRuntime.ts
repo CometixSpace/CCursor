@@ -527,7 +527,22 @@ async function* performInlineAutoSummarize(params: {
 } | null> {
   const { parsed, allBlobIds, summaryArchiveIds, usedTokensEstimate, contextTokenLimit, route } = params
 
-  const historyEntries = repairHistoryEntries(hydrateHistoryEntries(allBlobIds))
+  const hydratedHistoryEntries = hydrateHistoryEntries(allBlobIds)
+  // 有历史 blob 取不到 (缓存缺失 / 解码失败) 时不能压缩: 缺失的部分不在 summarizeEntries 里,
+  // 压缩后的新 root 不再引用它们, 等于永久丢掉。与手动 /summarize 的 missingHistoryBlobs 防护一致;
+  // 返回 null 计入熔断 (缺失不会自愈, 每轮重试同样跳过)
+  const missingHistoryBlobs = allBlobIds.length - hydratedHistoryEntries.length
+  if (missingHistoryBlobs > 0) {
+    logger.warn({
+      conversationId: parsed.conversationId,
+      requestedBlobs: allBlobIds.length,
+      resolvedBlobs: hydratedHistoryEntries.length,
+      missingHistoryBlobs,
+    }, '[AGENT] auto-summarize: skipped due to incomplete history')
+    return null
+  }
+
+  const historyEntries = repairHistoryEntries(hydratedHistoryEntries)
   if (historyEntries.length === 0)
     return null
 
