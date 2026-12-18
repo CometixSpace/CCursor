@@ -21,6 +21,29 @@ const EXCLUDE_SELECTORS = [
 interface CacheEntry { markdown: string, url: string, expiresAt: number }
 const fetchCache = new Map<string, CacheEntry>()
 
+/** WebFetch 正文上限 (官方 web-fetch.js MAX_CONTENT_SIZE) */
+export const WEB_FETCH_MAX_CONTENT_CHARS = 100_000
+const WEB_FETCH_TRUNCATION_MARKER = /^\n\n\.\.\.\[[1-9]\d* lines? truncated\]$/
+
+/** 官方 web-fetch.js truncateContent: 截断处不拆代理对, 末尾注明还剩多少行 */
+export function truncateWebFetchContent(content: string, maxSize: number): string {
+  if (content.length <= maxSize)
+    return content
+  const before = content.charCodeAt(maxSize - 1)
+  const cut = before >= 0xD800 && before <= 0xDBFF ? maxSize - 1 : maxSize
+  let linesTruncated = 1
+  for (let i = content.indexOf('\n', cut); i !== -1; i = content.indexOf('\n', i + 1))
+    linesTruncated += 1
+  return `${content.substring(0, cut)}\n\n...[${linesTruncated} line${linesTruncated === 1 ? '' : 's'} truncated]`
+}
+
+/** 官方 isTruncatedAtLimit: 已按上限截断过 (超出部分正好是截断说明) 的不再截 */
+export function isTruncatedAtLimit(content: string, maxSize: number): boolean {
+  if (content.length <= maxSize)
+    return false
+  return WEB_FETCH_TRUNCATION_MARKER.test(content.slice(maxSize)) || WEB_FETCH_TRUNCATION_MARKER.test(content.slice(maxSize - 1))
+}
+
 function isValidUrl(url: string): boolean {
   try {
     const u = new URL(url)
@@ -52,7 +75,8 @@ function htmlToMarkdown(html: string, sourceUrl: string): string {
       headingStyle: 'atx',
       linkStyle: 'referenced',
     })
-    return md.slice(0, MAX_MARKDOWN_CHARS)
+    // 不在这里截断: performWebFetch 统一按上限截断并注明截掉的行数
+    return md
   }
   catch (e) {
     const message = e instanceof Error ? e.message : String(e)
@@ -112,10 +136,10 @@ async function fetchBuiltin(url: string): Promise<{ url: string, markdown: strin
     if (contentType.includes('text/html') || /^<!doctype html/i.test(text) || /<html[\s>]/i.test(text))
       markdown = htmlToMarkdown(text, finalUrl)
     else if (contentType.includes('application/json')) {
-      try { markdown = `# ${finalUrl}\n\n\`\`\`json\n${JSON.stringify(JSON.parse(text), null, 2).slice(0, MAX_MARKDOWN_CHARS)}\n\`\`\`` }
-      catch { markdown = `# ${finalUrl}\n\n\`\`\`\n${text.slice(0, MAX_MARKDOWN_CHARS)}\n\`\`\`` }
+      try { markdown = `# ${finalUrl}\n\n\`\`\`json\n${JSON.stringify(JSON.parse(text), null, 2)}\n\`\`\`` }
+      catch { markdown = `# ${finalUrl}\n\n\`\`\`\n${text}\n\`\`\`` }
     }
-    else { markdown = `# ${finalUrl}\n\n${text.slice(0, MAX_MARKDOWN_CHARS)}` }
+    else { markdown = `# ${finalUrl}\n\n${text}` }
     return { url: finalUrl, markdown }
   }
   finally { clearTimeout(timer) }
@@ -135,7 +159,7 @@ async function fetchJina(url: string, apiKey: string): Promise<{ url: string, ma
   const data = json.data || json
   return {
     url: data.url || url,
-    markdown: (data.content || data.text || '').slice(0, MAX_MARKDOWN_CHARS),
+    markdown: data.content || data.text || '',
   }
 }
 
@@ -153,7 +177,7 @@ async function fetchFirecrawl(url: string, apiKey: string, baseUrl?: string): Pr
   const data = json.data || json
   return {
     url: data.metadata?.sourceURL || url,
-    markdown: (data.markdown || data.content || '').slice(0, MAX_MARKDOWN_CHARS),
+    markdown: data.markdown || data.content || '',
   }
 }
 
@@ -178,6 +202,8 @@ export async function performWebFetch(url: string): Promise<{ url: string, markd
     default:
       result = await fetchBuiltin(url)
   }
+  // 官方在执行阶段截断 (web-fetch.js execute): 结果里带着截断说明, 模型知道正文不完整
+  result = { url: result.url, markdown: truncateWebFetchContent(result.markdown, WEB_FETCH_MAX_CONTENT_CHARS) }
 
   fetchCache.set(url, { markdown: result.markdown, url: result.url, expiresAt: Date.now() + CACHE_TTL_MS })
   logger.info({ url: result.url, mdLen: result.markdown.length, provider: cfg.provider }, '[WEB] fetch completed')

@@ -1,4 +1,5 @@
 import { truncateUtf16 } from '../../deterministicSummary';
+import { isTruncatedAtLimit, truncateWebFetchContent, WEB_FETCH_MAX_CONTENT_CHARS } from '../../web';
 import {
     arr,
     bool,
@@ -119,9 +120,6 @@ export function normalizeInteractionToolResult(
  * 官方超过 20KB 的页面另写入 agent-tools 文件; BYOK 在服务端执行, 没有本地文件可写, 只截断。
  */
 const WEB_SEARCH_INLINE_CAP_CHARS = 30_000;
-/** WebFetch 给模型的 Markdown 上限 (官方 web-fetch.js MAX_CONTENT_SIZE) */
-const WEB_FETCH_MAX_CONTENT_CHARS = 100_000;
-const WEB_FETCH_TRUNCATION_MARKER = /^\n\n\.\.\.\[[1-9]\d* lines? truncated\]$/;
 
 /** 官方 web-search.js resultToString: 每条 Title / URL / Content, 以 --- 分隔 */
 function webSearchResultToString(resultCaseName: string, value: Record<string, unknown>): string {
@@ -140,26 +138,7 @@ function webSearchResultToString(resultCaseName: string, value: Record<string, u
     }
 }
 
-/** 官方 web-fetch.js truncateContent: 截断处不拆代理对, 末尾注明还剩多少行 */
-function truncateWebFetchContent(content: string, maxSize: number): string {
-    if (content.length <= maxSize)
-        return content;
-    const before = content.charCodeAt(maxSize - 1);
-    const cut = before >= 0xD800 && before <= 0xDBFF ? maxSize - 1 : maxSize;
-    let linesTruncated = 1;
-    for (let i = content.indexOf('\n', cut); i !== -1; i = content.indexOf('\n', i + 1))
-        linesTruncated += 1;
-    return `${content.substring(0, cut)}\n\n...[${linesTruncated} line${linesTruncated === 1 ? '' : 's'} truncated]`;
-}
-
-/** 官方 isTruncatedAtLimit: 已按上限截断过 (超出部分正好是截断说明) 的不再截 */
-function isTruncatedAtLimit(content: string, maxSize: number): boolean {
-    if (content.length <= maxSize)
-        return false;
-    return WEB_FETCH_TRUNCATION_MARKER.test(content.slice(maxSize)) || WEB_FETCH_TRUNCATION_MARKER.test(content.slice(maxSize - 1));
-}
-
-/** 官方 web-fetch.js render */
+/** 官方 web-fetch.js render (正文已在 performWebFetch 截断过, 这里只兜底) */
 function webFetchResultToString(resultCaseName: string, value: Record<string, unknown>): string {
     switch (resultCaseName) {
         case 'success': {
