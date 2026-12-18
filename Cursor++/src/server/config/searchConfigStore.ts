@@ -3,6 +3,7 @@
  */
 import type { WebToolsConfig } from '../data/defaults'
 import { existsSync, unwatchFile, watchFile } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_WEB_TOOLS } from '../data/defaults'
 import { logger } from '../logger'
 import { readJsonOrNull, withSerial, writeJsonAtomic } from './atomic'
@@ -92,11 +93,15 @@ export function startWebToolsWatcher(): void {
   if (watching)
     return
   const path = getWebToolsFilePath()
-  if (!existsSync(path))
-    return
   watchFile(path, { interval: 2000, persistent: false }, () => {
     const loaded = readJsonOrNull<Partial<WebToolsConfig>>(path)
-    cache = withFallback(loaded)
+    // 文件还在但读不出来 (如编辑器写到一半), 保留上次配置。删除文件才回退默认值。
+    if (!loaded && existsSync(path))
+      return
+    const next = withFallback(loaded)
+    if (isDeepStrictEqual(next, cache ?? DEFAULT_WEB_TOOLS))
+      return
+    cache = next
     logger.info('[CFG] web-tools reloaded from disk')
     notifyChange()
   })

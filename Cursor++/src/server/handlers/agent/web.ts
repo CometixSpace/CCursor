@@ -1,4 +1,5 @@
-import { getFetchConfig, getSearchConfig } from '../../config/searchConfigStore'
+import { createHash } from 'node:crypto'
+import { getFetchConfig, getSearchConfig, onWebToolsChange } from '../../config/searchConfigStore'
 import { loadSupermarkdown, supermarkdownUnavailableMessage } from './supermarkdown'
 import { logger } from '../../logger'
 
@@ -6,6 +7,7 @@ const FETCH_TIMEOUT_MS = 30_000
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_MARKDOWN_CHARS = 100_000
 const CACHE_TTL_MS = 5 * 60_000
+const MAX_SEARCH_CACHE_ENTRIES = 100
 const BINARY_TYPES = /^(image|video|audio|application\/pdf|application\/octet-stream|application\/zip)/
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Cursor/3.4 Chrome/131.0.0.0 Safari/537.36'
 
@@ -19,7 +21,22 @@ const EXCLUDE_SELECTORS = [
 ]
 
 interface CacheEntry { markdown: string, url: string, expiresAt: number }
-const fetchCache = new Map<string, CacheEntry>()
+let webCache: {
+  fetch: typeof fetch
+  fetchCache: Map<string, CacheEntry>
+  searchCache: Map<string, { refs: SearchRef[], expiresAt: number }>
+} | undefined
+
+// 配置或 fetch 实现更换时整批换掉缓存, 旧请求即使晚返回也只会写入旧 Map。
+onWebToolsChange(() => {
+  webCache = undefined
+})
+
+function getWebCache() {
+  if (!webCache || webCache.fetch !== fetch)
+    webCache = { fetch, fetchCache: new Map(), searchCache: new Map() }
+  return webCache
+}
 
 function isValidUrl(url: string): boolean {
   try {
@@ -161,6 +178,7 @@ export async function performWebFetch(url: string): Promise<{ url: string, markd
   if (!isValidUrl(url))
     throw new Error(`invalid or blocked URL: ${url}`)
 
+  const { fetchCache } = getWebCache()
   const cached = fetchCache.get(url)
   if (cached && cached.expiresAt > Date.now())
     return { url: cached.url, markdown: cached.markdown }
@@ -425,12 +443,31 @@ async function fallbackToDuckDuckGo(enabled: SearchProviderEntry[], failures: st
 
 export async function performWebSearch(searchTerm: string, config?: WebToolsConfig['search']): Promise<SearchRef[]> {
   const cfg = config ?? getSearchConfig()
+  const { searchCache } = getWebCache()
+  // 配置含 API Key, 缓存键只留摘要。
+  const term = searchTerm.trim().replace(/\s+/g, ' ')
+  const key = createHash('sha256').update(JSON.stringify([term, cfg])).digest('hex')
+  const cached = searchCache.get(key)
+  if (cached && cached.expiresAt > Date.now())
+    return structuredClone(cached.refs)
+
+  const failures: string[] = []
+  const refs = await searchProviders(searchTerm, cfg, failures)
+  // 部分失败或回退 DDG 时不缓存, 下次搜索重试失败的引擎。
+  if (failures.length === 0) {
+    searchCache.delete(key) // 过期后重新写入, 排到队尾
+    searchCache.set(key, { refs: structuredClone(refs), expiresAt: Date.now() + CACHE_TTL_MS })
+    if (searchCache.size > MAX_SEARCH_CACHE_ENTRIES)
+      searchCache.delete(searchCache.keys().next().value!)
+  }
+  return refs
+}
+
+async function searchProviders(searchTerm: string, cfg: WebToolsConfig['search'], failures: string[]): Promise<SearchRef[]> {
   const enabled = cfg.providers.filter(p => p.enabled && (p.type === 'duckduckgo' || p.apiKey))
   if (enabled.length === 0) {
     return searchDuckDuckGo(searchTerm, cfg.maxResults)
   }
-
-  const failures: string[] = []
 
   if (cfg.parallel && enabled.length > 1) {
     const settled = await Promise.allSettled(

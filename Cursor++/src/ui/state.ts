@@ -56,6 +56,11 @@ export function setFileLogState(enabled: boolean, path: string): void {
   emitter.fire(current)
 }
 
+export function refreshWebToolsState(): void {
+  current = { ...current, webTools: getWebTools() }
+  emitter.fire(current)
+}
+
 export function getState(): AppState {
   return current
 }
