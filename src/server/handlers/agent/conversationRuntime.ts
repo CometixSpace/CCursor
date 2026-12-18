@@ -12,6 +12,7 @@ import { cacheBlob, getCachedBlob } from './blobStore'
 import { emitFinalCheckpoint, emitRollingCheckpoint } from './checkpointManager'
 import { ContextTokenTracker } from './tokenCounter'
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy'
+import { buildDeterministicSummaryText, computeDeterministicFallbackMaxChars } from './deterministicSummary'
 import { extractPlainTextContent, flushMessageBlobs, hydrateHistoryEntries, rebuildConversationHistory, repairHistoryEntries, sendAndCacheBlob } from './historyManager'
 import { buildMessages, workspaceUris } from './protocol'
 import { checkpoint, editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summary, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
@@ -28,7 +29,6 @@ import { isSessionCancelled } from './session'
 import { makeProviderError, makeToolError } from '../errors'
 import { createRepairDiagnostics, hasRepairMutations, repairConversationHistory } from '../llm/transformMessages'
 
-const LEADING_DASH_RE = /^-\s*/
 
 const EDIT_TOOL_NAMES = new Set(['ApplyPatch', 'Edit', 'Write', 'EditNotebook'])
 
@@ -555,6 +555,7 @@ async function* performInlineAutoSummarize(params: {
     .join('\n\n')
 
   let summaryText = ''
+  let summaryFailure: string | undefined
   try {
     // 1M 窗口的摘要输入可远超 200K: 不带 context-1m beta 会被 API 以超长拒绝, 压缩必然失败
     const summaryBetas = route.summaryAnthropicBetas(contextTokenLimit)
@@ -581,22 +582,37 @@ async function* performInlineAutoSummarize(params: {
     }
   }
   catch (error) {
-    logger.warn({ error: (error as Error).message }, '[AGENT] auto-summarize: LLM failed, using local fallback')
+    // 取消 / 中止不降级 (官方 shouldUseDeterministicFallback): 保留压缩前的历史
+    if (isAgentRunAbortedError(error)) {
+      logger.info({ conversationId: parsed.conversationId }, '[AGENT] auto-summarize: aborted, keeping the pre-summary context')
+      yield summaryCompleted('Compaction cancelled; history preserved.')
+      return null
+    }
+    summaryFailure = (error as Error).message
+    logger.warn({ error: summaryFailure }, '[AGENT] auto-summarize: LLM failed, using deterministic fallback')
   }
 
   summaryText = summaryText.trim()
   if (!summaryText) {
-    summaryText = summarySourceText
-      .split('\n')
-      .map(line => line.trim())
-      .filter(Boolean)
-      .slice(0, 12)
-      .map(line => `- ${line.replace(LEADING_DASH_RE, '')}`)
-      .join('\n')
-      .slice(0, 4000)
-  }
-  if (!summaryText) {
-    summaryText = '- Prior conversation compacted.'
+    // 摘要出错或为空 (官方 NoSummaryResponseError 同样算出错) → 确定性降级, 照常完成压缩 (见 deterministicSummary.ts)
+    const maxChars = computeDeterministicFallbackMaxChars(contextTokenLimit)
+    const fallback = buildDeterministicSummaryText(compactionPlan.summarizeEntries.map(entry => entry.message), { maxChars })
+    if (!fallback) {
+      // 官方: 预算内一条都放不下 → 占位摘要, 拒绝持久化, 保留压缩前的上下文
+      logger.error({ conversationId: parsed.conversationId, maxChars, error: summaryFailure ?? 'empty summary' }, '[AGENT] auto-summarize: deterministic fallback could not fit within budget, keeping the pre-summary context')
+      yield summaryCompleted('Compaction failed; history preserved.')
+      return null
+    }
+    logger.info({
+      conversationId: parsed.conversationId,
+      error: summaryFailure ?? 'empty summary',
+      maxChars,
+      fallbackTextLength: fallback.text.length,
+      fullyPreservedMessageCount: fallback.fullyPreservedMessageCount,
+      truncatedCount: fallback.truncatedCount,
+      droppedCount: fallback.droppedCount,
+    }, '[AGENT] auto-summarize: deterministic fallback produced summary')
+    summaryText = fallback.text
   }
 
   const artifacts = createCompactionArtifacts({
