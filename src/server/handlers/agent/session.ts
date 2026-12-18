@@ -65,6 +65,21 @@ export interface AgentSession {
      * 后者到达时连接仍然活着(客户端还要用它接收后续帧)。
      */
     cancelledReason?: string;
+    /**
+     * BidiAppend 按 appendSeqno 顺序投递的状态 (仅 SSE 降级通道; bidi 直连流本身有序)。
+     *
+     * 客户端 BidiTransport.startYieldingInputsToTheServer 对每个 requestId 从 0 递增编号,
+     * 但不串行发送: 3.0.13–3.27 用 32 路信号量并发, 3.28+ 用 32 路滑动窗口 (AppendWindow,
+     * 按 seqno 确认), 两种都会让后发的 append 先到。3.3.30 起单条失败还会以同一 seqno 重发
+     * (3.3.30–3.33 受 gate bidi_append_fix 控制, 3.34 起无条件; 最多 5 次, 退避 1–30s);
+     * 网络错误这类可重试错误下服务端可能已经收过, 于是又有重复。
+     *
+     * nextAppendSeqno: 下一条该投递的序号, 小于它的都是重复。
+     * pendingAppends:  先到的后续序号, 缺口补齐后按序投递; 值为 null 表示该序号负载为空或
+     *                  解码失败, 只占位推进序号。
+     */
+    nextAppendSeqno: number;
+    pendingAppends: Map<number, Record<string, unknown> | null>;
 }
 
 export function createEphemeralSession(requestId: string): AgentSession {
@@ -75,6 +90,8 @@ export function createEphemeralSession(requestId: string): AgentSession {
         listeners: new Set(),
         closed: false,
         backgroundJobs: new Map(),
+        nextAppendSeqno: 0,
+        pendingAppends: new Map(),
     };
 }
 
@@ -184,9 +201,8 @@ export function getOrCreateSession(requestId: string): AgentSession {
     return session;
 }
 
-/** BidiAppend 调用时，将消息推入 session 队列 (兼容 hex string 与 3.29+ dataBinary bytes) */
-export function appendMessage(requestId: string, data: string | Uint8Array): void {
-    const session = getOrCreateSession(requestId);
+/** 解码 BidiAppend 负载; 空负载或解码失败返回 null (该 seqno 照样占位, 不挡住后续投递) */
+function decodeAppendPayload(requestId: string, data: string | Uint8Array, seqno: number): Record<string, unknown> | null {
     const encoding = typeof data === 'string' ? 'hex' : 'binary';
 
     // Cursor <=3.28 通过 BidiAppendRequest.data (field #1, string) 发送 protobuf binary 的 hex 编码;
@@ -194,16 +210,52 @@ export function appendMessage(requestId: string, data: string | Uint8Array): voi
     try {
         const bytes = typeof data === 'string' ? Buffer.from(data, 'hex') : data;
         if (bytes.length === 0) {
-            logger.warn({ requestId, encoding, dataLen: data.length }, '[SESSION] appendMessage empty payload');
-            return;
+            logger.warn({ requestId, seqno, encoding, dataLen: data.length }, '[SESSION] appendMessage empty payload');
+            return null;
         }
         const clientMsg = fromBinary(AgentClientMessageSchema, bytes);
         const json = toJson(AgentClientMessageSchema, clientMsg) as Record<string, unknown>;
         const keys = Object.keys(json);
-        logger.info({ requestId, keys, encoding, protoBytes: bytes.length }, '[SESSION] appendMessage');
-        ingestSessionMessage(session, json);
+        logger.info({ requestId, seqno, keys, encoding, protoBytes: bytes.length }, '[SESSION] appendMessage');
+        return json;
     } catch (e) {
-        logger.warn({ requestId, encoding, dataLen: data.length, error: (e as Error).message }, '[SESSION] proto decode failed');
+        logger.warn({ requestId, seqno, encoding, dataLen: data.length, error: (e as Error).message }, '[SESSION] proto decode failed');
+        return null;
+    }
+}
+
+/**
+ * BidiAppend 调用时，将消息推入 session 队列 (兼容 hex string 与 3.29+ dataBinary bytes)
+ *
+ * 按 appendSeqno 重排、去重后再投递 (见 AgentSession.nextAppendSeqno)。
+ *
+ * 序号空间按 requestId 独立: 客户端每次重试 run 都换新的 x-request-id (3.4+ 无条件
+ * randomUUID; 3.0–3.3 由 gate nal_fresh_retry_ids 控制), 同一 requestId 下不会有第二条
+ * 从 0 开始的流, 所以小于 nextAppendSeqno 的只可能是重发。
+ *
+ * 缺口补不上时不主动跳过: 某个 seqno 最终发送失败 (不可重试错误或重试用尽) 时, 客户端
+ * 把整条流判为失败并断开, RunSSE 的 finally 随之 closeSession, 缓冲一并释放。
+ */
+export function appendMessage(requestId: string, data: string | Uint8Array, seqno: number): void {
+    const session = getOrCreateSession(requestId);
+    if (seqno < session.nextAppendSeqno || session.pendingAppends.has(seqno)) {
+        logger.info({ requestId, seqno, nextSeqno: session.nextAppendSeqno }, '[SESSION] duplicate BidiAppend dropped');
+        return;
+    }
+
+    session.pendingAppends.set(seqno, decodeAppendPayload(requestId, data, seqno));
+    if (seqno !== session.nextAppendSeqno) {
+        logger.debug({ requestId, seqno, nextSeqno: session.nextAppendSeqno, pending: session.pendingAppends.size }, '[SESSION] BidiAppend arrived ahead of order, buffered');
+        return;
+    }
+
+    // 投递到下一个缺口为止
+    while (session.pendingAppends.has(session.nextAppendSeqno)) {
+        const json = session.pendingAppends.get(session.nextAppendSeqno) ?? null;
+        session.pendingAppends.delete(session.nextAppendSeqno);
+        session.nextAppendSeqno++;
+        if (json)
+            ingestSessionMessage(session, json);
     }
 }
 

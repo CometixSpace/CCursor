@@ -7,6 +7,7 @@
  *     Cursor <=3.28 经 data (field #1, hex string) 发送，
  *     Cursor >=3.29 默认经 dataBinary (field #4, raw protobuf bytes) 发送，
  *     requestId 关联到 RunSSE 流。
+ *     appendSeqno 按 requestId 从 0 递增; 客户端并发发送且失败会重发, 由 session 按序号重排去重。
  *
  * Transport: backendUrl (api2.cursor.sh)
  */
@@ -21,11 +22,13 @@ export default (router: ConnectRouter) => {
             const requestId = req.requestId?.requestId;
             const payload = req.dataBinary && req.dataBinary.length > 0
                 ? req.dataBinary
-                : (req.data || null);
-            if (requestId && payload) {
+                : req.data;
+            if (requestId) {
                 const encoding = typeof payload === 'string' ? 'hex' : 'binary';
-                logger.info({ requestId, encoding, dataLen: payload.length, seqno: Number(req.appendSeqno) }, '[SVC] BidiAppend');
-                appendMessage(requestId, payload);
+                const seqno = Number(req.appendSeqno);
+                logger.info({ requestId, encoding, dataLen: payload.length, seqno }, '[SVC] BidiAppend');
+                // 空负载也交给 session: 它占着一个 appendSeqno, 不登记的话后续序号会一直等这个缺口
+                appendMessage(requestId, payload, seqno);
             } else {
                 logger.warn({
                     hasRequestId: !!requestId,
