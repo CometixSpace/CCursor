@@ -42,11 +42,51 @@ function mapThinkingLevelToAnthropicEffort(level: NonNullable<LLMStreamRequest['
     }
 }
 
+/** provider 自定义 headers 里的 anthropic-beta (头名大小写不敏感), 逗号拆分, 去重保序 */
+export function parseCustomAnthropicBetas(headers?: Record<string, string>): string[] {
+    const betas: string[] = [];
+    for (const [name, value] of Object.entries(headers ?? {})) {
+        if (name.toLowerCase() !== 'anthropic-beta' || typeof value !== 'string')
+            continue;
+        for (const beta of value.split(',').map(b => b.trim()).filter(Boolean)) {
+            if (!betas.includes(beta))
+                betas.push(beta);
+        }
+    }
+    return betas;
+}
+
+/**
+ * 请求的 beta 列表: thinking → interleaved-thinking, 1M context 等按需追加。
+ *
+ * SDK 不累加 anthropic-beta (可累加的只有 x-stainless-helper): 请求带 betas 时生成的头会
+ * 整个替换 client defaultHeaders 里同名的头, provider 自定义的 beta 随之丢失。所以有请求级
+ * beta 时先并入自定义的; 没有时返回空, 自定义头经 defaultHeaders 原样发出。
+ */
+export function buildAnthropicBetas(
+    customBetas: readonly string[],
+    request: Pick<LLMStreamRequest, 'thinking' | 'anthropicBetas'>,
+): string[] {
+    const requested: string[] = [];
+    if (request.thinking)
+        requested.push('interleaved-thinking-2025-05-14');
+    for (const beta of request.anthropicBetas ?? []) {
+        if (!requested.includes(beta))
+            requested.push(beta);
+    }
+    if (requested.length === 0)
+        return [];
+    return [...customBetas, ...requested.filter(beta => !customBetas.includes(beta))];
+}
+
 export class AnthropicProvider implements LLMProvider {
     readonly name = 'anthropic';
     private client: Anthropic;
+    /** provider 自定义 headers 里的 anthropic-beta, 有请求级 beta 时并入 (见 buildAnthropicBetas) */
+    private readonly customBetas: string[];
 
     constructor(entry: ProviderEntry) {
+        this.customBetas = parseCustomAnthropicBetas(entry.headers);
         const opts: ConstructorParameters<typeof Anthropic>[0] = {};
         if (entry.baseUrl) {
             opts.baseURL = entry.baseUrl;
@@ -126,12 +166,9 @@ export class AnthropicProvider implements LLMProvider {
             }
         }
 
-        // 构建 beta headers: thinking → interleaved-thinking, 1M context 等按需追加
-        const betas: string[] = [];
-        if (request.thinking)
-            betas.push('interleaved-thinking-2025-05-14');
-        if (request.anthropicBetas)
-            betas.push(...request.anthropicBetas.filter(b => !betas.includes(b)));
+        // 构建 beta headers: thinking → interleaved-thinking, 1M context 等按需追加;
+        // 有请求级 beta 时并入 provider 自定义的 anthropic-beta, 否则它会被整个替换掉
+        const betas = buildAnthropicBetas(this.customBetas, request);
 
         const stream = betas.length > 0
             ? this.client.beta.messages.stream({ ...params, betas } as any)
