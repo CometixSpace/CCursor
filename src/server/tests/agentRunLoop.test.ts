@@ -177,3 +177,20 @@ it('skips inline compaction when some history blobs cannot be resolved', async (
   expect(triggeredRounds).toEqual([0])
   expect(compactedAfter).toEqual([])
 })
+
+it('keeps the signed thinking of the current round usable after inline compaction rehydrates it from blobs', async () => {
+  // 第一轮: 带签名的 thinking + 工具调用, 上报 165K 触发压缩。当前这一轮落在尾窗里, 压缩后从 blob 重水合。
+  // 下一次请求里它必须还带着来源 (sourceModel) 和签名, 否则 transformMessages 把签名当来源不明清空 → Anthropic 400
+  async function* thinkThenCall(): AsyncGenerator<LLMStreamEvent> {
+    yield { type: 'thinking_delta', text: 'plan the edit' }
+    yield { type: 'thinking_done', signature: 'sig-1' }
+    yield* callTools(165_000, todoWrite('call_1'))
+  }
+  const { conversationRequests, compactedAfter } = await run('large-output', attempt => attempt === 1 ? thinkThenCall() : reply('done'), longHistory())
+
+  expect(compactedAfter).toEqual([1])
+  const thinking = conversationRequests[1].messages
+    .flatMap(m => (m.role === 'assistant' && Array.isArray(m.content) ? m.content : []))
+    .find(b => b.type === 'thinking')
+  expect(thinking).toMatchObject({ text: 'plan the edit', signature: 'sig-1', sourceModel: 'anthropic:large-output' })
+})
