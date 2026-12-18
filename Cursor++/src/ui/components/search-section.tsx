@@ -8,6 +8,9 @@ const SEARCH_PROVIDERS = [
   { type: 'brave', name: 'Brave Search', needsKey: true, hint: 'Independent index — ~1,000 free/month' },
   { type: 'jina', name: 'Jina', needsKey: true, hint: 'Full content extraction — 10M free tokens' },
   { type: 'firecrawl', name: 'Firecrawl', needsKey: true, hint: 'Scrape + search — self-hostable' },
+  { type: 'serper', name: 'Serper', needsKey: true, hint: 'Google Search API' },
+  { type: 'bocha', name: 'Bocha', needsKey: true, hint: 'Web search with summaries' },
+  { type: 'searxng', name: 'SearXNG', needsKey: false, hint: 'Self-hosted metasearch — Base URL required' },
 ] as const
 
 const FETCH_PROVIDERS = [
@@ -68,19 +71,19 @@ export function WebToolsDialog() {
                   <span class="qs-switch-knob"></span>
                 </label>
               </div>
-              {sp.needsKey && (
+              {(sp.needsKey || sp.type === 'searxng') && (
                 <div class="search-provider-key" x-show={`$store.app.isSearchProviderEnabled('${sp.type}')`}>
                   <input
                     type="password"
-                    placeholder="API Key"
+                    placeholder={sp.needsKey ? 'API Key' : 'API Key (optional)'}
                     x-bind:value={`$store.app.getSearchProviderKey('${sp.type}')`}
                     x-on:input={`$store.app.setSearchProviderKey('${sp.type}', $event.target.value)`}
                     autocomplete="off"
                   />
-                  {sp.type === 'firecrawl' && (
+                  {(sp.type === 'firecrawl' || sp.type === 'searxng') && (
                     <input
                       type="text"
-                      placeholder="Base URL (optional, default: api.firecrawl.dev)"
+                      placeholder={sp.type === 'searxng' ? 'Base URL (required, https://...)' : 'Base URL (optional, default: api.firecrawl.dev)'}
                       x-bind:value={`$store.app.getSearchProviderBaseUrl('${sp.type}')`}
                       x-on:input={`$store.app.setSearchProviderBaseUrl('${sp.type}', $event.target.value)`}
                       style="margin-top:4px"
