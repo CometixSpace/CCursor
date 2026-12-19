@@ -634,6 +634,7 @@ async function* performInlineAutoSummarize(params: {
     plan: compactionPlan,
     summaryText,
     previousSummaryArchiveIds: summaryArchiveIds,
+    legacyWireBlobIds: parsed.legacyWireBlobIds,
   })
 
   yield kvMessage(1, artifacts.summaryBlobId, artifacts.summaryBlobData)
@@ -673,6 +674,7 @@ async function* performInlineAutoSummarize(params: {
       readPaths: params.readPaths,
       modelName: route.model,
       gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
+      legacyWireBlobIds: parsed.legacyWireBlobIds,
     },
   )
 
@@ -1420,6 +1422,7 @@ export async function* handleConversationRun(
         readPaths: [...readContext.readPaths],
         gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
         breakdownCategories,
+        legacyWireBlobIds: parsed.legacyWireBlobIds,
       })
 
       // 链路①: 服务端 Agent Run 内自动 summarize
@@ -1534,6 +1537,7 @@ export async function* handleConversationRun(
     readPaths: [...readContext.readPaths],
     gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
     breakdownCategories,
+    legacyWireBlobIds: parsed.legacyWireBlobIds,
   })
 
   // SSE transport 在 response stream 结束后立即关闭底层 WritableIterable,

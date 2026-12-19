@@ -11,6 +11,7 @@ import {
 } from '../../gen/agent_v1_pb'
 import type { ParsedRunRequest } from './protocol/types'
 import { encodeBinaryBlob } from './blob'
+import { blobIdFromWire, blobIdToWire } from './blobIdWire'
 import { getCachedBlob } from './blobStore'
 import { logger } from '../../logger'
 
@@ -36,6 +37,8 @@ export interface TurnBaseline {
   stepBlobIds: string[]
   requestId?: string
   dynamicToolCount?: number
+  /** 引用里按旧格式 (44 字节 UTF-8 文本) 写入的 blobId, 续写这一轮时保持原格式 */
+  legacyWireRefs?: ReadonlySet<string>
 }
 
 export class ActiveTurnTracker {
@@ -46,6 +49,7 @@ export class ActiveTurnTracker {
     stepBlobIds: string[] = [],
     readonly requestId?: string,
     private dynamicToolCount?: number,
+    private readonly legacyWireRefs?: ReadonlySet<string>,
   ) {
     this.stepBlobIds = [...stepBlobIds]
   }
@@ -59,6 +63,7 @@ export class ActiveTurnTracker {
       baseline.stepBlobIds,
       baseline.requestId,
       baseline.dynamicToolCount,
+      baseline.legacyWireRefs,
     )
   }
 
@@ -110,17 +115,18 @@ export class ActiveTurnTracker {
 
   materializeTurnBlob(): EncodedBlob {
     // userMessage / steps 是指向其它 blob 的引用 (blobId)。这些引用的字节必须与
-    // setBlobArgs.blobId (= UTF-8 of blobId 文本) 完全一致，fork (deepCloneComposer)
+    // setBlobArgs.blobId 完全一致，fork (deepCloneComposer)
     // 时 Client 才能用该引用从本地 KV store getBlob 命中。
     // (历史 bug: 曾用 Buffer.from(id,'base64') 得到 32 字节 sha256 raw, 与 44 字节的
     //  store key 不匹配, fork 时抛 "[composer] Missing user message blob")
-    const encoder = new TextEncoder()
+    // 现在两边都走 blobIdToWire: 新 blob 统一发 32 字节, 续写旧轮次时它原有的引用保持 44 字节旧格式
+    const toWire = (id: string) => blobIdToWire(id, this.legacyWireRefs)
     return encodeBinaryBlob(toBinary(ConversationTurnStructureSchema, create(ConversationTurnStructureSchema, {
       turn: {
         case: 'agentConversationTurn',
         value: {
-          userMessage: encoder.encode(this.userMessageBlobId),
-          steps: this.stepBlobIds.map(id => encoder.encode(id)),
+          userMessage: toWire(this.userMessageBlobId),
+          steps: this.stepBlobIds.map(toWire),
           ...(this.requestId ? { requestId: this.requestId } : {}),
           ...(this.dynamicToolCount !== undefined ? { dynamicToolCount: this.dynamicToolCount } : {}),
         },
@@ -165,12 +171,20 @@ export function readTurnBaseline(turnBlobId: string): TurnBaseline | null {
     if (turn.turn.case !== 'agentConversationTurn')
       return null
     const value = turn.turn.value
-    // 与 materializeTurnBlob 对称: 引用以 UTF-8 of blobId 文本写入，这里同样按 UTF-8 还原
+    // 与 materializeTurnBlob 对称: 32 字节引用还原为 base64 key, 旧格式 (UTF-8 of blobId 文本) 按 UTF-8 还原并记下
+    const legacyWireRefs = new Set<string>()
+    const fromWire = (bytes: Uint8Array) => {
+      const { id, legacy } = blobIdFromWire(bytes)
+      if (legacy)
+        legacyWireRefs.add(id)
+      return id
+    }
     return {
-      userMessageBlobId: Buffer.from(value.userMessage).toString('utf-8'),
-      stepBlobIds: value.steps.map(step => Buffer.from(step).toString('utf-8')),
+      userMessageBlobId: fromWire(value.userMessage),
+      stepBlobIds: value.steps.map(fromWire),
       requestId: value.requestId,
       dynamicToolCount: value.dynamicToolCount,
+      legacyWireRefs,
     }
   }
   catch (error) {

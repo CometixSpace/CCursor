@@ -65,6 +65,7 @@ import {
   CommunicateUpdateToolCallSchema,
 } from '../../gen/agent_v1_pb'
 import { logger, streamLogger } from '../../logger'
+import { blobIdToWire } from './blobIdWire'
 import { AGENT_HEARTBEAT_INTERVAL_MS, IDLE_HINT_AFTER_MS } from './constants'
 import { mapPartialToolName } from './tools'
 
@@ -473,8 +474,10 @@ export function kvGetBlob(id: number, blobId: Uint8Array): AgentServerMessage {
  *   - Protobuf blob (encodeBinaryBlob): blobDataRaw 直接传 raw protobuf bytes，
  *     客户端存 raw bytes，fork 时 fromBinary 可直接解析
  *
- * blobId 始终存的是 base64 文本的 UTF-8 字节（sha256 hash 的 base64 表示），
- * 与 checkpoint.turns / turn 内部引用保持一致。
+ * blobId 此前存的是 base64 文本的 UTF-8 字节（sha256 hash 的 base64 表示, 44 字节）；
+ * 现在发官方格式的原始 32 字节摘要 (blobIdToWire), 与 checkpoint.turns / turn 内部引用保持一致。
+ * 这里不需要 legacy 集合: 写入的 blob 按新 id 落进客户端 KV (重发已有内容时只是多一份副本);
+ * 旧会话里已有的 blob 客户端仍按旧 id 持有, 列表里对它们的引用照旧格式发 (见 blobIdWire.ts)。
  */
 export function kvMessage(id: number | undefined, blobId: string, blobData: string, blobDataRaw?: Uint8Array): AgentServerMessage {
   return create(AgentServerMessageSchema, {
@@ -485,7 +488,7 @@ export function kvMessage(id: number | undefined, blobId: string, blobData: stri
         message: {
           case: 'setBlobArgs',
           value: {
-            blobId: new TextEncoder().encode(blobId),
+            blobId: blobIdToWire(blobId),
             blobData: blobDataRaw ?? new TextEncoder().encode(blobData),
           },
         } as any,
@@ -532,9 +535,12 @@ export function checkpoint(
     agentType?: string
     /** Context Window breakdown 分类 token 明细 */
     breakdownCategories?: Array<{ id: string, label: string, estimatedTokens: number }>
+    /** 客户端按旧格式持有的 blobId (parsed.legacyWireBlobIds), 三个列表里保持原格式 */
+    legacyWireBlobIds?: ReadonlySet<string>
   },
 ): AgentServerMessage {
-  const encoder = new TextEncoder()
+  // 官方格式: 每项是 32 字节原始摘要 (host 自管存储逐项校验长度, 见 blobIdWire.ts)
+  const toWire = (id: string) => blobIdToWire(id, extras?.legacyWireBlobIds)
 
   const pendingToolCalls: string[] = []
   if (assistantMessage) {
@@ -605,8 +611,8 @@ export function checkpoint(
     message: {
       case: 'conversationCheckpointUpdate',
       value: create(ConversationStateStructureSchema, {
-        rootPromptMessagesJson: blobIds.map(id => encoder.encode(id)),
-        turns: (extras?.turnBlobIds ?? []).map(id => encoder.encode(id)),
+        rootPromptMessagesJson: blobIds.map(toWire),
+        turns: (extras?.turnBlobIds ?? []).map(toWire),
         pendingToolCalls,
         tokenDetails: {
           usedTokens,
@@ -621,7 +627,7 @@ export function checkpoint(
               }
             : {}),
         } as any,
-        summaryArchives: (extras?.summaryArchiveIds ?? []).map(id => encoder.encode(id)),
+        summaryArchives: (extras?.summaryArchiveIds ?? []).map(toWire),
         // 以下字段官方 checkpoint 必须携带, 否则 Cursor 客户端不回传 conversationState
         mode: agentMode,
         previousWorkspaceUris: extras?.workspaceUris ?? [],

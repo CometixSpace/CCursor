@@ -27,6 +27,8 @@ export function emitRollingCheckpoint(params: {
     gitRepos?: Array<{ path: string, branchName: string }>;
     /** Context Window breakdown 分类 token 明细 */
     breakdownCategories?: Array<{ id: string, label: string, estimatedTokens: number }>;
+    /** 客户端按旧格式持有的 blobId (parsed.legacyWireBlobIds), 见 blobIdWire.ts */
+    legacyWireBlobIds?: ReadonlySet<string>;
 }): AgentServerMessage {
     const rollingAssistantSummary = summarizeAssistantContent(params.lastAssistantContent);
     const rollingTokenDetails = clampTokenDetails(params.usedTokensEstimate, params.contextTokenLimit);
@@ -71,6 +73,7 @@ export function emitRollingCheckpoint(params: {
             modelName: params.modelName,
             gitRepos: params.gitRepos,
             breakdownCategories: params.breakdownCategories,
+            legacyWireBlobIds: params.legacyWireBlobIds,
         },
     );
 }
@@ -94,6 +97,8 @@ export function emitFinalCheckpoint(params: {
     gitRepos?: Array<{ path: string, branchName: string }>;
     /** Context Window breakdown 分类 token 明细 */
     breakdownCategories?: Array<{ id: string, label: string, estimatedTokens: number }>;
+    /** 客户端按旧格式持有的 blobId (parsed.legacyWireBlobIds), 见 blobIdWire.ts */
+    legacyWireBlobIds?: ReadonlySet<string>;
 }): AgentServerMessage {
     const assistantSummary = summarizeAssistantContent(params.lastAssistantContent);
     const tokenDetails = clampTokenDetails(params.usedTokensEstimate, params.contextTokenLimit);
@@ -135,6 +140,7 @@ export function emitFinalCheckpoint(params: {
             modelName: params.modelName,
             gitRepos: params.gitRepos,
             breakdownCategories: params.breakdownCategories,
+            legacyWireBlobIds: params.legacyWireBlobIds,
         },
     );
 }

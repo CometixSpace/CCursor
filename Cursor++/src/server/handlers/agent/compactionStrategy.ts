@@ -3,6 +3,7 @@ import { create, toBinary } from '@bufbuild/protobuf';
 import { ConversationSummaryArchiveSchema } from '../../gen/agent_v1_pb';
 import { cacheBlob } from './blobStore';
 import { encodeBlob } from './blob';
+import { blobIdToWire } from './blobIdWire';
 import type { LLMMessage } from '../llm/types';
 import type { HistoryEntry } from './historyManager';
 import { isSummaryBlobMessage } from './historyManager';
@@ -284,6 +285,8 @@ export function createCompactionArtifacts(params: {
     plan: CompactionPlan;
     summaryText: string;
     previousSummaryArchiveIds: string[];
+    /** 客户端按旧格式持有的 blobId (parsed.legacyWireBlobIds): 归档里对它们的引用保持原格式 */
+    legacyWireBlobIds?: ReadonlySet<string>;
 }): CompactionArtifacts {
     const summaryBlob = encodeBlob({
         ...buildSummaryCarrierMessage(params.summaryText),
@@ -298,12 +301,12 @@ export function createCompactionArtifacts(params: {
     const archiveBlobs: Array<{ blobId: string; blobData: string; blobDataRaw?: Uint8Array }> = [];
     let nextSummaryArchiveIds = [...params.previousSummaryArchiveIds];
     if (archiveSourceBlobIds.length > 0) {
-        const encoder = new TextEncoder();
+        // 引用字节与 setBlobArgs.blobId 一致 (见 blobIdWire.ts); 摘要载体是新 blob, 发 32 字节
         const archiveMessage = create(ConversationSummaryArchiveSchema, {
-            summarizedMessages: archiveSourceBlobIds.map(blobId => encoder.encode(blobId)),
+            summarizedMessages: archiveSourceBlobIds.map(blobId => blobIdToWire(blobId, params.legacyWireBlobIds)),
             summary: params.summaryText,
             windowTail: params.plan.windowTail,
-            summaryMessage: encoder.encode(summaryBlob.blobId),
+            summaryMessage: blobIdToWire(summaryBlob.blobId),
         });
         const archiveBlob = encodeBinaryBlob(toBinary(ConversationSummaryArchiveSchema, archiveMessage));
         cacheBlob(archiveBlob.blobId, archiveBlob.blobData);

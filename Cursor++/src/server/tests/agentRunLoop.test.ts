@@ -1,8 +1,10 @@
 import type { ProvidersConfig } from '../data/defaults'
 import type { LLMStreamEvent } from '../handlers/llm/types'
 import type { ModelAnswer } from './doubles'
+import { fromBinary } from '@bufbuild/protobuf'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { setProvidersForTests } from '../config/providersStore'
+import { ConversationTurnStructureSchema } from '../gen/agent_v1_pb'
 import { handleConversationRun } from '../handlers/agent/conversationRuntime'
 import { parseRunRequest } from '../handlers/agent/protocol'
 import { createEphemeralSession } from '../handlers/agent/session'
@@ -184,6 +186,47 @@ it('compacts a fresh conversation that is one long tool chain, keeping the reque
   expect(String(request?.content)).toContain('<user_query>\ndo the work\n</user_query>')
   // 工具链全部进了摘要
   expect(afterCompaction.some(m => m.role === 'tool' || m.role === 'assistant')).toBe(false)
+})
+
+it('references every blob by the same 32-byte id it was sent under (host-owned storage rejects any other length)', async () => {
+  // 3.32.25 起由共享 agent-host daemon 执行的会话, host 写 checkpoint 前要求每项 32 字节, 否则整轮
+  // "Checkpoint persistence failed: UndecodableHistoryError"; 引用与 setBlobArgs 的字节不一致则客户端取不到 blob
+  stubModel('large-output', attempt => attempt === 1 ? callTools(1_000, todoWrite('call_1')) : reply('done'))
+  const parsed = parseRunRequest({
+    runRequest: {
+      conversationId: 'conv-wire-ids',
+      action: { userMessageAction: { userMessage: { text: 'do the work' }, requestContext: {} } },
+      modelDetails: { modelId: 'large-output' },
+    },
+  })
+  const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex')
+  const sent = new Map<string, Uint8Array>()
+  const references: Uint8Array[] = []
+  let checkpoints = 0
+  for await (const frame of handleConversationRun(parsed, createEphemeralSession(`run-loop-${Math.random()}`))) {
+    if (frame.message.case === 'kvServerMessage' && frame.message.value.message.case === 'setBlobArgs') {
+      const { blobId, blobData } = frame.message.value.message.value
+      sent.set(hex(blobId), blobData)
+    }
+    if (frame.message.case === 'conversationCheckpointUpdate') {
+      checkpoints++
+      const { rootPromptMessagesJson, turns, summaryArchives } = frame.message.value
+      references.push(...rootPromptMessagesJson, ...turns, ...summaryArchives)
+      // turn 结构里的 userMessage / steps 同样是引用
+      for (const turnId of turns) {
+        const turn = fromBinary(ConversationTurnStructureSchema, sent.get(hex(turnId))!)
+        if (turn.turn.case === 'agentConversationTurn')
+          references.push(turn.turn.value.userMessage, ...turn.turn.value.steps)
+      }
+    }
+  }
+
+  expect(checkpoints).toBeGreaterThan(0)
+  expect(references.length).toBeGreaterThan(0)
+  for (const id of references) {
+    expect(id.byteLength).toBe(32)
+    expect(sent.has(hex(id))).toBe(true)
+  }
 })
 
 it('skips inline compaction when some history blobs cannot be resolved', async () => {
