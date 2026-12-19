@@ -19,7 +19,24 @@
  *   空字符串会让 resolveProviderRuntime/routeModel 直接抛 Missing credentials。
  */
 import type { ProvidersConfig } from '../data/defaults'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll } from 'vitest'
 import { setProvidersForTests } from '../config/providersStore'
+
+/**
+ * 测试不碰真实的 ~/.ccursor: 每个测试文件把 HOME 指向自己的临时目录。
+ * getCcursorDir() 取 homedir(), 数据库 (未设 BYOK_AGENT_DB_PATH 时的默认 cursor.db)、providers / routes /
+ * web-tools / knowledge-base 文件都随之落在这里 —— 此前直接调 cacheBlob 的用例会把测试 blob 写进真实的 cursor.db。
+ * 需要专用临时库的用例照旧用 helpers.ts 的 useTempAgentDatabase()。
+ */
+const testHome = mkdtempSync(join(tmpdir(), 'ccursor-test-home-'))
+process.env.HOME = testHome
+process.env.USERPROFILE = testHome
+afterAll(() => {
+  rmSync(testHome, { recursive: true, force: true })
+})
 
 const TEST_PROVIDERS: ProvidersConfig = {
   $schemaVersion: 1,

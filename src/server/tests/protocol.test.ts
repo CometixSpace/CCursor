@@ -195,6 +195,12 @@ it('buildMessages produces official-style system and structured user content', (
                 content: 'Always reply in Chinese',
                 type: { global: {} },
               },
+              // 用户级规则进 <user_rules>。此前这里没有, 断言靠真实 ~/.ccursor/knowledge-base.json 里的条目才通过
+              {
+                content: 'Prefer concise answers',
+                type: { global: {} },
+                source: 'CURSOR_RULE_SOURCE_USER',
+              },
               {
                 content: 'Use pnpm',
                 fullPath: '/workspace/app/.cursor/rules/build.md',
@@ -229,7 +235,7 @@ it('buildMessages produces official-style system and structured user content', (
   expect(preambleUserContent).toMatch(/<user_info>/)
   expect(preambleUserContent).toMatch(/<agent_transcripts>/)
   expect(preambleUserContent).toMatch(/<rules>/)
-  expect(preambleUserContent).toMatch(/<user_rules/)
+  expect(preambleUserContent).toMatch(/<user_rules[^>]*>\s*<user_rule>Prefer concise answers<\/user_rule>/)
   expect(preambleUserContent).toMatch(/Always reply in Chinese/)
   expect(preambleUserContent).toMatch(/<always_applied_workspace_rules/)
   // fileGlobbed 正文不预载，读取匹配文件后才通过 related_cursor_rules 注入。
