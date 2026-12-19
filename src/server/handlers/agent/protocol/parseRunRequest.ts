@@ -2,6 +2,7 @@ import type { IdeFile, ParsedCursorRule, ParsedRunRequest } from './types'
 import { listKnowledgeItems } from '../../../config/knowledgeBaseStore'
 import { resolveRequestedModelId } from '../../models/requestedModelId'
 import { logger } from '../../../logger'
+import { blobIdFromJsonWire } from '../blobIdWire'
 import { emptyParsed, toBytes } from './shared'
 import {
   categorizeCursorRules,
@@ -757,6 +758,22 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
     logger.info({ requestedModelId, effectiveModelId }, '[AGENT] default model alias mapped to configured BYOK model')
   }
 
+  // 客户端回传的 blobId 列表 (rootPromptMessagesJson / turns / summaryArchives)。
+  // 旧格式 (44 字节 UTF-8 文本) 的 id 记进 legacyWireBlobIds, 回发时保持原格式 (见 blobIdWire.ts)
+  const legacyWireBlobIds = new Set<string>()
+  const decodeWireBlobIds = (raw: unknown): string[] => {
+    if (!raw || !Array.isArray(raw))
+      return []
+    return raw.map((v: unknown) => {
+      if (typeof v !== 'string')
+        return String(v)
+      const { id, legacy } = blobIdFromJsonWire(v)
+      if (legacy)
+        legacyWireBlobIds.add(id)
+      return id
+    })
+  }
+
   return {
     userText: isExecutePlan && planContent
       ? `Execute the following plan:\n\n${planContent}`
@@ -882,72 +899,19 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
     // ConversationState (runRequest) 中是 string[] (T:9)。
     // protobuf-es 将 bytes → string 时做了 base64 encode,
     // 所以收到的 string 需要 base64 decode 还原为原始 blobId。
+    // 解开后: 32 字节是官方格式的原始摘要 (还原成 base64 key); 其余是 Server 早先存入的
+    // TextEncoder.encode(blobId) 旧格式, 按 UTF-8 还原 (见 blobIdWire.ts)
     historyBlobIds: (() => {
-      const raw = conversationState?.rootPromptMessagesJson
-      if (!raw || !Array.isArray(raw))
-        return []
-      const ids = raw.map((v: unknown) => {
-        if (typeof v !== 'string')
-          return String(v)
-        // base64 decode: Server 存入 TextEncoder.encode(blobId) → bytes,
-        // Client 回传时 protobuf-es 对 bytes 做 base64 → 这里 decode 还原
-        try {
-          return Buffer.from(v, 'base64').toString('utf-8')
-        }
-        catch {
-          return v
-        }
-      })
+      const ids = decodeWireBlobIds(conversationState?.rootPromptMessagesJson)
       if (ids.length > 0) {
-        logger.debug({ first: ids[0], count: ids.length }, '[SESSION] historyBlobIds extracted')
+        logger.debug({ first: ids[0], count: ids.length, legacyWire: legacyWireBlobIds.size }, '[SESSION] historyBlobIds extracted')
       }
       return ids
     })(),
-    historyTurnBlobIds: (() => {
-      const raw = conversationState?.turns
-      if (!raw || !Array.isArray(raw))
-        return []
-      return raw.map((v: unknown) => {
-        if (typeof v !== 'string')
-          return String(v)
-        try {
-          return Buffer.from(v, 'base64').toString('utf-8')
-        }
-        catch {
-          return v
-        }
-      })
-    })(),
-    historyTurns: (() => {
-      const raw = conversationState?.turns
-      if (!raw || !Array.isArray(raw))
-        return []
-      return raw.map((v: unknown) => {
-        if (typeof v !== 'string')
-          return String(v)
-        try {
-          return Buffer.from(v, 'base64').toString('utf-8')
-        }
-        catch {
-          return v
-        }
-      })
-    })(),
-    historySummaryArchiveIds: (() => {
-      const raw = conversationState?.summaryArchives
-      if (!raw || !Array.isArray(raw))
-        return []
-      return raw.map((v: unknown) => {
-        if (typeof v !== 'string')
-          return String(v)
-        try {
-          return Buffer.from(v, 'base64').toString('utf-8')
-        }
-        catch {
-          return v
-        }
-      })
-    })(),
+    historyTurnBlobIds: decodeWireBlobIds(conversationState?.turns),
+    historyTurns: decodeWireBlobIds(conversationState?.turns),
+    historySummaryArchiveIds: decodeWireBlobIds(conversationState?.summaryArchives),
+    legacyWireBlobIds,
     historyTokenDetails: (() => {
       const tokenDetails = conversationState?.tokenDetails as Record<string, unknown> | undefined
       if (!tokenDetails)

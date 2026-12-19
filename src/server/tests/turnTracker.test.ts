@@ -88,6 +88,8 @@ describe('turnTracker', () => {
       stepBlobIds: [thinking?.blobId, assistant?.blobId].filter(Boolean),
       requestId: messageId,
       dynamicToolCount: 7,
+      // 新写入的引用都是 32 字节官方格式, 没有需要保持旧格式的
+      legacyWireRefs: new Set(),
     })
 
     const resumed = ActiveTurnTracker.fromTurnBlobId(turnBlob.blobId)

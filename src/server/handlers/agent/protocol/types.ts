@@ -355,6 +355,8 @@ export interface ParsedRunRequest {
   historyTurns: string[]
   /** summary_archives — 已压缩历史的 archive blob IDs */
   historySummaryArchiveIds: string[]
+  /** 上面三个列表里客户端按旧格式 (44 字节 UTF-8 文本) 持有的 blobId, 回发时保持原格式 (见 blobIdWire.ts) */
+  legacyWireBlobIds?: ReadonlySet<string>
   historyTokenDetails?: { usedTokens: number, maxTokens: number }
   /** 当前轮原始 UserMessage (仅 userMessageAction 有；用于 turns.user_message 复刻) */
   rawUserMessage?: Record<string, unknown>

@@ -94,6 +94,7 @@ export async function* handleSummarizeAction(
                 readPaths: parsed.readPaths,
                 modelName: route.model,
                 gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
+                legacyWireBlobIds: parsed.legacyWireBlobIds,
             },
         );
         yield summaryCompleted(hookMessage ?? 'Compaction deferred: conversation history is incomplete.');
@@ -126,6 +127,7 @@ export async function* handleSummarizeAction(
                 readPaths: parsed.readPaths,
                 modelName: route.model,
                 gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
+                legacyWireBlobIds: parsed.legacyWireBlobIds,
             },
         );
         return;
@@ -218,6 +220,7 @@ export async function* handleSummarizeAction(
         plan: compactionPlan,
         summaryText,
         previousSummaryArchiveIds: parsed.historySummaryArchiveIds,
+        legacyWireBlobIds: parsed.legacyWireBlobIds,
     });
 
     yield kvMessage(1, artifacts.summaryBlobId, artifacts.summaryBlobData);
@@ -258,6 +261,7 @@ export async function* handleSummarizeAction(
             readPaths: parsed.readPaths,
             modelName: route.model,
             gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
+            legacyWireBlobIds: parsed.legacyWireBlobIds,
         },
     );
     yield summaryCompleted(hookMessage ?? 'Chat context summarized.');
