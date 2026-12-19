@@ -7,6 +7,8 @@ import { existsSync, readFileSync, writeFileSync } from 'fs';
 import * as acorn from 'acorn';
 import { createBackup } from './backup.js';
 import { guardAgentHostTopology, hasAgentHostTopology, isAgentHostTopologyGuarded } from './agent-host-topology.js';
+import { EDIT_MODEL_MODE_HELPER, hasMessageEditModel, isMessageEditModelPatched, patchMessageEditModel } from './message-edit-model.js';
+import { hasMessageEditFileDrop, isMessageEditFileDropPatched, patchMessageEditFileDrop } from './message-edit-file-drop.js';
 import { updateChecksums } from './checksum.js';
 import { loadRoutes } from './routes.js';
 import { BASE_REDIRECT } from './defaults.js';
@@ -25,10 +27,14 @@ export function isInjectPatched(code) {
 // hook payload 修订号: payload 行为变化时递增, 让已安装的旧 hook 被识别为「过期」(isInjectPatched 只看标记)
 //   rev2: glass 窗口 renderer 层 ConnectRPC 路由 (rpc-routes 事件 + 本地 Connect unary / server-streaming)
 //   rev3: 远端窗口 agent host 拓扑守卫 (__byokAgentHostTopology, PR #33; 见 agent-host-topology.js)
-export const HOOK_PAYLOAD_REV = '__byokHookRev3';
+//   rev4: 历史消息编辑框及重新提交沿用当前会话模型 (见 message-edit-model.js)
+//   rev5: 历史消息编辑框支持 Cursor 编辑器内拖入的文件引用 (见 message-edit-file-drop.js)
+export const HOOK_PAYLOAD_REV = '__byokHookRev5';
 export function isInjectCurrent(code) {
   return isInjectPatched(code) && code.slice(0, 200000).includes(HOOK_PAYLOAD_REV)
-    && (!hasAgentHostTopology(code) || isAgentHostTopologyGuarded(code));
+    && (!hasAgentHostTopology(code) || isAgentHostTopologyGuarded(code))
+    && (!hasMessageEditModel(code) || isMessageEditModelPatched(code))
+    && (!hasMessageEditFileDrop(code) || isMessageEditFileDropPatched(code));
 }
 // ConnectRPC 客户端模块的 esbuild 注册键。
 //
@@ -198,7 +204,7 @@ export function buildHookPayload(hasGlass, label) {
 
   const refreshLogic = `globalThis.__byokRefreshModels=function(){if(globalThis.__byokAiSvc&&typeof globalThis.__byokAiSvc.refreshDefaultModels==="function"){try{var p=globalThis.__byokAiSvc.refreshDefaultModels();console.log("[BYOK] refreshDefaultModels() invoked via captured aiService ref");if(p&&typeof p.then==="function")p.catch(function(e){console.warn("[BYOK] refreshDefaultModels failed:",e&&e.message||e)});return"service"}catch(e){console.warn("[BYOK] refreshDefaultModels threw:",e&&e.message||e)}}var btn=document.querySelector('[title="Refresh model list"]');if(btn&&typeof btn.click==="function"){btn.click();console.log("[BYOK] refresh triggered via DOM click fallback");return"click"}console.warn("[BYOK] no refresh mechanism available (aiService not captured, picker not visible)");return"none"};try{var _byokEs=new EventSource(_byokUrl+"/byok/events");_byokEs.addEventListener("open",function(){globalThis.__byokGlassStatus&&globalThis.__byokGlassStatus(true,_restPaths.length>2)});_byokEs.addEventListener("refresh",function(){console.log("[BYOK] refresh event received");globalThis.__byokRefreshModels&&globalThis.__byokRefreshModels()});_byokEs.addEventListener("routes",function(ev){try{var newPaths=JSON.parse(ev.data);_restPaths=newPaths;_restSet=new Set(newPaths);console.log("[BYOK] REST redirects hot-reloaded: "+newPaths.length+" paths");globalThis.__byokGlassStatus&&globalThis.__byokGlassStatus(void 0,newPaths.length>2)}catch(e){console.warn("[BYOK] routes event parse failed:",e&&e.message||e)}});_byokEs.addEventListener("rpc-routes",function(ev){try{var rules=JSON.parse(ev.data);_rpcRules=new Set(rules);try{localStorage.setItem(_byokModeKey,rules.length>0?"1":"0")}catch(x){}if(_byokTopology&&!_byokTopology.byokOn&&rules.length>0)console.warn("[BYOK] remote window ("+_byokTopology.remote+"): BYOK turned on after startup but the remote agent host is still active \\u2014 Reload Window to route Agent requests through BYOK");globalThis.__byokGlassStatus&&globalThis.__byokGlassStatus(void 0,rules.length>0);console.log("[BYOK] ConnectRPC routes hot-reloaded: "+rules.length+" rules"+(_isGlassWindow?" (glass: renderer-level routing)":""))}catch(e){console.warn("[BYOK] rpc-routes event parse failed:",e&&e.message||e)}});_byokEs.addEventListener("error",function(){globalThis.__byokGlassStatus&&globalThis.__byokGlassStatus(false,void 0)})}catch(e){console.warn("[BYOK] EventSource init failed:",e&&e.message||e)}`;
 
-  return main + refreshLogic + pickerRefresh + glassStatus + `console.log("[BYOK] Hook loaded, collector="+_collectorUrl+", byok="+_byokUrl+", REST redirects="+_restPaths.length)})()`;
+  return main + `globalThis.${EDIT_MODEL_MODE_HELPER}=__byokModeOn;` + refreshLogic + pickerRefresh + glassStatus + `console.log("[BYOK] Hook loaded, collector="+_collectorUrl+", byok="+_byokUrl+", REST redirects="+_restPaths.length)})()`;
 }
 
 // ---- AST fingerprinting + patch ----
@@ -666,6 +672,13 @@ function patchSingleWorkbench(filePath, label, paths, log) {
   const topology = guardAgentHostTopology(patched, label);
   patched = topology.source;
   if (topology.changed) log?.(`  Agent host topology guarded (remote + BYOK → legacy), RHS "${topology.rhs}"`);
+  const editModel = patchMessageEditModel(patched, label);
+  patched = editModel.source;
+  if (editModel.changed) log?.('  History message edit picker and resubmission use the current conversation model');
+  // 历史编辑框: 捕获 PromptInput 未接收的 workbench 文件拖放, 复用原生 mention 插入
+  const editFileDrop = patchMessageEditFileDrop(patched, label);
+  patched = editFileDrop.source;
+  if (editFileDrop.changed) log?.('  Message edit workbench file drops routed to native file mentions');
   // 3. 注入 hook payload (放最前面优先执行)
   const payload = buildHookPayload(paths.hasGlass, label);
   patched = `/* CURSOR-BYOK-HOOK-START */${payload}/* CURSOR-BYOK-HOOK-END */;${patched}`;
