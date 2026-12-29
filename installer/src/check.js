@@ -10,6 +10,7 @@ import { checkAgentHostPatch } from './patch-agent-host.js';
 import { checkProxy39Patch, needsProxy39Patch } from './patch-proxy-39.js';
 import { isInjectCurrent, isInjectPatched } from './patch-inject.js';
 import { findMoltenEntryPath, inspectMoltenPatch } from './patch-molten.js';
+import { inspectDpopPatch } from './patch-dpop.js';
 import { hasAgentHostTopology, isAgentHostTopologyGuarded, locateTopologyRhs } from './agent-host-topology.js';
 
 const ok = s => `\x1b[32m✓ ${s}\x1b[0m`;
@@ -128,6 +129,21 @@ export async function check() {
       console.log(ok(`Sig bypass: ${alreadyBypassed ? 'already applied' : 'pattern found'}`));
     } else {
       console.log(fail('Sig bypass pattern not found'));
+      allOk = false;
+    }
+  }
+
+  // 2b. DPoP software key (3.35+ hardware addon)
+  {
+    const dpop = inspectDpopPatch(paths);
+    if (!dpop.required) {
+      console.log(info('DPoP software key patch not required (pre-3.35 / no hardware addon)'));
+    } else if (dpop.patched) {
+      console.log(ok('DPoP software key patch: applied'));
+    } else if (dpop.anchor) {
+      console.log(ok(`DPoP software key patch: matchable (${dpop.anchor})`));
+    } else {
+      console.log(fail('DPoP software key patch anchor not found in out/main.js'));
       allOk = false;
     }
   }

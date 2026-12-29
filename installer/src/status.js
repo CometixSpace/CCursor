@@ -11,6 +11,7 @@ import { PROVIDERS_FILE_NAME, ROUTES_FILE_NAME } from './defaults.js';
 import { needsProxy39Patch, isProxy39Patched, getProxy39Target } from './patch-proxy-39.js';
 import { inspectAlwaysLocalPatch } from './patch-always-local.js';
 import { getAgentHostBackupTargets, inspectAgentHostPatch } from './patch-agent-host.js';
+import { getDpopBackupTargets, inspectDpopPatch } from './patch-dpop.js';
 import { isInjectCurrent, isInjectPatched } from './patch-inject.js';
 import { getMoltenBackupTargets, inspectMoltenPatch } from './patch-molten.js';
 
@@ -148,6 +149,16 @@ export async function status() {
     console.log(na('extensionHostProcess.js not found'));
   }
 
+  // DPoP software key (3.35+ hardware addon without sign-time fallback)
+  const dpop = inspectDpopPatch(paths);
+  if (dpop.required) {
+    console.log(dpop.patched
+      ? ok('DPoP software key patch active (sign-in key uses software signer)')
+      : fail('DPoP software key patch missing (hardware DPoP key may fail sign-in)'));
+  } else {
+    console.log(na('DPoP software key patch not required (pre-3.35 / no hardware addon)'));
+  }
+
   // Cursor 3.9+ always-local singleton BYOK router/proxy sync
   if (needsProxy39Patch(paths)) {
     console.log(isProxy39Patched(paths) ? ok('Cursor 3.9 singleton BYOK router/proxy patch active') : fail('Cursor 3.9 singleton BYOK router/proxy patch missing'));
@@ -173,6 +184,7 @@ export async function status() {
     paths.productJson,
     ...getAgentHostBackupTargets(paths),
     ...getMoltenBackupTargets(paths),
+    ...getDpopBackupTargets(paths),
   ])];
   const backupCount = backupFiles.filter(f => hasBackup(f)).length;
   console.log(`Backups: ${backupCount}/${backupFiles.length} files backed up`);

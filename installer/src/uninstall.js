@@ -18,6 +18,7 @@ import { findCursorPathsDetailed, formatDiagnostic } from './detect.js';
 import { restoreBackup } from './backup.js';
 import { removeExtension } from './extension-embed.js';
 import { getAgentHostBackupTargets } from './patch-agent-host.js';
+import { getDpopBackupTargets } from './patch-dpop.js';
 import { getMoltenBackupTargets } from './patch-molten.js';
 
 const ok = msg => console.log(`\x1b[32m[OK]\x1b[0m ${msg}`);
@@ -44,7 +45,13 @@ export async function uninstall() {
 
   const singletonJs = join(paths.appRoot, 'out', 'vs', 'code', 'electron-utility', 'alwaysLocalSingleton', 'alwaysLocalSingletonMain.js');
 
-  // 1. 倒序恢复 katex 组
+  // 1. 倒序恢复 dpop 组 (out/main.js)
+  info('Restoring dpop patches...');
+  for (const file of getDpopBackupTargets(paths)) {
+    if (restoreBackup(file, 'dpop', info)) restored++;
+  }
+
+  // 1b. 倒序恢复 katex 组
   info('Restoring katex patches...');
   for (const file of [paths.productJson, workbenchHtml]) {
     if (restoreBackup(file, 'katex', info)) restored++;
