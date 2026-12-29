@@ -109,6 +109,7 @@ function buildPaths(appRoot) {
     cursorVersion,
     hasGlass,
     hasMolten: existsSync(moltenRendererIndex),
+    mainJs: join(appRoot, 'out', 'main.js'),
     workbenchJs: join(appRoot, 'out', 'vs', 'workbench', 'workbench.desktop.main.js'),
     glassJs: join(appRoot, 'out', 'vs', 'workbench', 'workbench.glass.main.js'),
     moltenRendererIndex,

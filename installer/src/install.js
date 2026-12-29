@@ -9,6 +9,7 @@
  *   3b. 注入 molten renderer hook (Agents Window, 3.26.16+; molten/dist/renderer)
  *   4. 注入 always-local 拦截 + 签名绕过 + 优先加载 (extensionHostProcess.js)
  *   5. 注入 cursor-agent-host 独立 HTTP/1.1 transport 拦截并禁用 WebSocket
+ *   5b. DPoP 软件密钥补丁 (3.35+ 硬件 addon 无签名期回退 → 强制走软件密钥, 修复登录 key-gone)
  *   6. Cursor 3.9+ always-local singleton BYOK router + HTTP/1.1 proxy 修补
  *   7. KaTeX CSS link 修补 (workbench.html)
  *   8. 提示重启
@@ -21,6 +22,7 @@ import { isInjectCurrent, isInjectPatched, patchInject } from './patch-inject.js
 import { getMoltenBackupTargets, isMoltenPatched, patchMolten } from './patch-molten.js';
 import { inspectAlwaysLocalPatch, patchAlwaysLocal } from './patch-always-local.js';
 import { getAgentHostBackupTargets, isAgentHostPatched, patchAgentHost } from './patch-agent-host.js';
+import { getDpopBackupTargets, inspectDpopPatch, patchDpop } from './patch-dpop.js';
 import { patchKatex } from './patch-katex.js';
 import { patchProxy39, needsProxy39Patch, isProxy39Patched } from './patch-proxy-39.js';
 // delete-fix 已移除 — 3.2.11 原生 tombstoneDeletedComposer 已覆盖
@@ -58,11 +60,14 @@ export async function install() {
   const hookOutdated = [desktopCode, glassCode].some(code => code !== null && isInjectPatched(code) && !isInjectCurrent(code));
   const alPatched = inspectAlwaysLocalPatch(paths).fullyPatched;
   const agentHostPatched = isAgentHostPatched(paths);
+  const dpop = inspectDpopPatch(paths);
+  const dpopOk = !dpop.required || dpop.patched;
   const proxy39Ok = !needsProxy39Patch(paths) || isProxy39Patched(paths);
   const agentHostBackups = getAgentHostBackupTargets(paths).some(file => hasBackup(file, 'agent-host'));
   const moltenBackups = getMoltenBackupTargets(paths).some(file => hasBackup(file));
+  const dpopBackups = getDpopBackupTargets(paths).some(file => hasBackup(file, 'dpop'));
   const hasBackups = hasBackup(paths.workbenchJs) || hasBackup(paths.glassJs) || hasBackup(paths.alwaysLocalMain)
-    || hasBackup(paths.alwaysLocalSingletonJs) || hasBackup(paths.extensionHostJs) || agentHostBackups || moltenBackups;
+    || hasBackup(paths.alwaysLocalSingletonJs) || hasBackup(paths.extensionHostJs) || agentHostBackups || moltenBackups || dpopBackups;
 
   if (hookOutdated) {
     warn('Renderer hook was installed by an older ccursor and must be refreshed');
@@ -70,7 +75,7 @@ export async function install() {
     return;
   }
 
-  if (extInstalled && hookInjected && alPatched && agentHostPatched && proxy39Ok) {
+  if (extInstalled && hookInjected && alPatched && agentHostPatched && dpopOk && proxy39Ok) {
     ok('Already fully installed');
     info('To reinstall, run "ccursor uninstall" first');
     return;
@@ -101,6 +106,9 @@ export async function install() {
 
   // 5. Independent Agent Host transport (3.13+)
   patchAgentHost(paths, info);
+
+  // 5b. DPoP software key (3.35+ hardware addon has no sign-time fallback)
+  patchDpop(paths, info);
 
   // 6. Cursor 3.9+ always-local singleton BYOK router + HTTP/1.1 proxy sync
   patchProxy39(paths, info);
