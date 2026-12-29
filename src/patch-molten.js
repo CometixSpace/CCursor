@@ -50,15 +50,20 @@ const REFRESH_ANCHOR_RE = /([A-Za-z_$][\w$]*)\.ingest\(await\s+([A-Za-z_$][\w$]*
 // host.cjs 以 utilityProcess.fork 拉起 engine: 3.30.14+ 入口是 engine-entry.cjs (require ./engine.cjs),
 // 3.26.16–3.28.7 直接 fork engine.cjs。engine 的 connect 客户端由 httpCompatibility 决定走 HTTP/2 (默认 "http2")
 // 还是 HTTP/1.1 —— HTTP/2 走 node:http2 sessionManager, 现有 http/https.request 路由拦截不到。所以:
-//   1. 在 engine 入口注入 node-http11-router (http/https.request 白名单路由, 与 always-local/agent-host 同款);
+//   1. 在 engine 入口注入 node-http11-router (http/https.request 白名单路由, 与 always-local/agent-host 同款;
+//      interceptFetch: true — engine 的账户信息 REST (Hn -> globalThis.fetch, 如 /auth/full_stripe_profile、
+//      /auth/has_valid_payment_method) 走 undici, http.request 路由拦不到, 需要 fetch 层重写);
 //   2. 把 engine.cjs 里 backend http 版本判定 `X==="http2"?"2":"1.1"` 改成恒 `"1.1"`, 让 hd() 选 connect-node
 //      的 HTTP/1.1 客户端 (xxe → node:http/https.request → 被 router 接住)。
-//      锚点三元表达式各版本 (3.26.16–3.35.11 已核对) 恰好出现 1 次, 变量名随版本变但结构不变。
+//      锚点三元表达式各版本恰好出现 1 次, 变量名随版本变但结构不变:
+//        3.26.16–3.35.11: `eZt==="http2"?"2":"1.1"` (标识符)
+//        3.36.4+:         `C8e()==="http2"?"2":"1.1"` (C8e() = Wl.mode==="http2"&&Wl.sessionHttp2Disabled?"http1.1":Wl.mode, 函数调用)
+//      所以正则同时接受 标识符 / 标识符() 两种左侧形态。
 // 注: httpCompatibility 设置默认 "http2" 且构造时会 setHttpCompatibility("http2"), 所以要从判定函数下手,
 //     不能只改初始字面量。
 export const MOLTEN_ENGINE_ROUTER_MARKER = '__byokMoltenEngineRouter';
 const ENGINE_HTTP11_MARKER = 'BYOK-MOLTEN-HTTP11';
-const ENGINE_HTTP11_RE = /[A-Za-z_$][\w$]*==="http2"\?"2":"1\.1"/;
+const ENGINE_HTTP11_RE = /[A-Za-z_$][\w$]*(?:\(\))?==="http2"\?"2":"1\.1"/;
 
 /** molten entry 是否已注入当前修订号的 hook (molten 没有 __byokWrapTransport call site, 不能复用 isInjectPatched) */
 export function isMoltenHookCurrent(code) {
@@ -131,7 +136,7 @@ export function inspectMoltenEnginePatch(paths) {
   if (!entryPath) return result;
   try {
     const entry = readFileSync(entryPath, 'utf-8');
-    result.router = isNodeHttp11RouterPatched(entry, MOLTEN_ENGINE_ROUTER_MARKER);
+    result.router = isNodeHttp11RouterPatched(entry, MOLTEN_ENGINE_ROUTER_MARKER, { requireFetch: true });
   } catch {}
   const enginePath = paths.moltenEngineJs;
   if (enginePath && existsSync(enginePath)) {
@@ -155,17 +160,19 @@ export function patchMoltenEngine(paths, log) {
     processLabel: 'molten-engine',
     // engine 是 utilityProcess, 没有 VSCODE_PROCESS_TITLE; 按共享进程处理 (不带窗口号)
     sharedProcess: true,
+    // 账户信息 REST (Hn -> fetch) 走 undici, 需 fetch 层重写
+    interceptFetch: true,
   });
 
-  // 1. engine 入口注入 HTTP/1.1 白名单 router
+  // 1. engine 入口注入 HTTP/1.1 白名单 router (含 fetch 层 REST 重写)
   let entry = stripLegacyRouterPayload(readFileSync(entryPath, 'utf-8'));
-  if (isNodeHttp11RouterPatched(entry, MOLTEN_ENGINE_ROUTER_MARKER)) {
+  if (isNodeHttp11RouterPatched(entry, MOLTEN_ENGINE_ROUTER_MARKER, { requireFetch: true })) {
     log?.(`[molten] engine router already injected (${basename(entryPath)})`);
   } else {
     entry = insertAfterUseStrict(entry, router);
     createBackup(entryPath, TAG, log);
     writeFileSync(entryPath, entry);
-    log?.(`  Molten engine HTTP/1.1 router injected: ${basename(entryPath)}`);
+    log?.(`  Molten engine HTTP/1.1 router injected (http.request + fetch): ${basename(entryPath)}`);
   }
 
   // 2. 强制 engine connect transport 走 HTTP/1.1 (hd() 里的 P$e 判定)

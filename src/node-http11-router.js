@@ -14,8 +14,11 @@ import {
 } from './defaults.js';
 
 // V3: 新增 globalThis.__byokRpcRouted(path) 供同进程内的 turn 路由守卫判定 BYOK 是否接管 (见 agent-turn-route-guard.js)
-export const HTTP11_ROUTER_VERSION_MARKER = '__byokHttp11RouterV3';
-export const HTTP11_ROUTER_SOURCE_MARKER = 'BYOK-HTTP11-ROUTER-V3';
+// V4: 可选拦截 globalThis.fetch (interceptFetch) — molten engine 的账户 REST (Hn -> fetch:
+//     /auth/full_stripe_profile、/auth/has_valid_payment_method 等) 走 undici, 不经 node:http.request,
+//     http/https.request 白名单路由拦不到; 只有 molten engine 开启该选项。
+export const HTTP11_ROUTER_VERSION_MARKER = '__byokHttp11RouterV4';
+export const HTTP11_ROUTER_SOURCE_MARKER = 'BYOK-HTTP11-ROUTER-V4';
 
 // 任意版本的路由块 (含当前版本): /* BYOK-HTTP11-ROUTER-Vn */ ... /* BYOK-HTTP11-ROUTER-Vn-END */
 const ROUTER_BLOCK_RE = /\/\* (BYOK-HTTP11-ROUTER-V\d+) \*\/[\s\S]*?\/\* \1-END \*\/\n?/g;
@@ -25,9 +28,9 @@ const ROUTER_BLOCK_RE = /\/\* (BYOK-HTTP11-ROUTER-V\d+) \*\/[\s\S]*?\/\* \1-END 
  * 即使继承到了, 也只是拉起它的那个窗口; 带上它会把所有窗口的请求日志记到那个窗口名下,
  * 那个窗口关闭后日志落进无人订阅的孤儿文件。不带窗口号时 BYOK server 按系统日志广播给所有窗口。
  *
- * @param {{ guardMarker: string, processLabel: string, sharedProcess?: boolean }} options
+ * @param {{ guardMarker: string, processLabel: string, sharedProcess?: boolean, interceptFetch?: boolean }} options
  */
-export function buildNodeHttp11RouterPayload({ guardMarker, processLabel, sharedProcess = false }) {
+export function buildNodeHttp11RouterPayload({ guardMarker, processLabel, sharedProcess = false, interceptFetch = false }) {
   const fallbackHost = JSON.stringify(DEFAULT_HOST);
   const fallbackPort = String(DEFAULT_PORT);
   const ccursorDir = JSON.stringify(CCURSOR_DIR_NAME);
@@ -35,6 +38,33 @@ export function buildNodeHttp11RouterPayload({ guardMarker, processLabel, shared
   const guard = JSON.stringify(guardMarker);
   const label = JSON.stringify(processLabel);
   const versionMarker = JSON.stringify(HTTP11_ROUTER_VERSION_MARKER);
+
+  // V4 可选: globalThis.fetch (undici) 不经 node:http.request; 白名单 REST 路径在 fetch 层重写。
+  // molten engine 的账户信息 REST (/auth/full_stripe_profile、/auth/has_valid_payment_method 等) 走这条通道。
+  const fetchBlock = interceptFetch
+    ? `
+  if(typeof globalThis.fetch==="function"&&!globalThis.__byokFetchWrapped){
+    var _origFetch=globalThis.fetch;
+    globalThis.fetch=function(input,init){
+      try{
+        var _url=typeof input==="string"?input:(input instanceof URL?input.href:(input&&typeof input.url==="string"?input.url:""));
+        if(_url){
+          var _u=new URL(_url);
+          if(isCursorApiHost(_u.hostname)&&shouldRedirect(_u.pathname+_u.search)){
+            var _target=state.base+_u.pathname+_u.search;
+            var _next=_target;
+            if(typeof Request!=="undefined"&&input instanceof Request){try{_next=new Request(_target,input);}catch(_e){_next=_target;}}
+            var _opts=init?Object.assign({},init):{};
+            _opts.headers=routeHeaders(_opts.headers||(typeof Request!=="undefined"&&_next instanceof Request?_next.headers:undefined));
+            return _origFetch.call(globalThis,_next,_opts);
+          }
+        }
+      }catch(_e){}
+      return _origFetch.apply(globalThis,arguments);
+    };
+    globalThis.__byokFetchWrapped=true;
+  }`
+    : '';
 
   return `/* ${HTTP11_ROUTER_SOURCE_MARKER} */
 (function(){
@@ -98,7 +128,7 @@ export function buildNodeHttp11RouterPayload({ guardMarker, processLabel, shared
   function directRequest(parsed,second,callback){var cb=typeof second==="function"?second:callback;if(parsed.kind==="object")return _directHttpRequest.call(_directHttpOwner,rewriteOptions(parsed.raw),cb);var options=typeof second==="function"||second==null?{}:second;return _directHttpRequest.call(_directHttpOwner,rewriteUrl(parsed),localOptions(options),cb);}
   function interceptRequest(isHttps){return function(input,options,callback){var parsed=parseRequest(input);if(parsed&&((isCursorApiHost(parsed.hostname)&&shouldRedirect(parsed.path))||isConfiguredLocal(parsed)))return directRequest(parsed,options,callback);var original=isHttps?_proxyHttpsRequest:_proxyHttpRequest;return original.call(isHttps?_https:_http,input,options,callback);};}
   function interceptGet(isHttps){return function(input,options,callback){var parsed=parseRequest(input);if(parsed&&((isCursorApiHost(parsed.hostname)&&shouldRedirect(parsed.path))||isConfiguredLocal(parsed))){var request=(isHttps?_https:_http).request(input,options,callback);request.end();return request;}var original=isHttps?_proxyHttpsGet:_proxyHttpGet;return original.call(isHttps?_https:_http,input,options,callback);};}
-  _http.request=interceptRequest(false);_https.request=interceptRequest(true);_http.get=interceptGet(false);_https.get=interceptGet(true);
+  _http.request=interceptRequest(false);_https.request=interceptRequest(true);_http.get=interceptGet(false);_https.get=interceptGet(true);${fetchBlock}
   try{if(typeof _module.syncBuiltinESMExports==="function")_module.syncBuiltinESMExports();}catch(e){console.warn("[BYOK] "+PROCESS_LABEL+" syncBuiltinESMExports failed: "+e.message);}
   console.log("[BYOK] "+PROCESS_LABEL+" HTTP/1.1 whitelist router active (config: "+ROUTES_PATH+")");
 })();
@@ -106,14 +136,17 @@ export function buildNodeHttp11RouterPayload({ guardMarker, processLabel, shared
 }
 
 /** Verify executable call sites near the prepended entry payload, not a loose marker. */
-export function isNodeHttp11RouterPatched(source, guardMarker) {
+export function isNodeHttp11RouterPatched(source, guardMarker, { requireFetch = false } = {}) {
   const head = source.slice(0, 24000);
-  return head.includes(`/* ${HTTP11_ROUTER_SOURCE_MARKER} */`)
+  const ok = head.includes(`/* ${HTTP11_ROUTER_SOURCE_MARKER} */`)
     && head.includes(HTTP11_ROUTER_VERSION_MARKER)
     && head.includes(guardMarker)
     && head.includes('_http.request=interceptRequest(false)')
     && head.includes('_https.request=interceptRequest(true)')
     && head.includes('_module.syncBuiltinESMExports');
+  if (!ok) return false;
+  if (requireFetch && !head.includes('__byokFetchWrapped')) return false;
+  return true;
 }
 
 /**
