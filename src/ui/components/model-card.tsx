@@ -57,18 +57,6 @@ export function ModelCard() {
           <IconChevron size={11} />
         </span>
         <span class="model-title" x-text="m.displayName || m.apiModel || '(unnamed model)'"></span>
-        <span
-          class="model-ctx-pill"
-          x-show="$store.app.fmtCtx(m.contextTokenLimit)"
-          x-text="$store.app.fmtCtx(m.contextTokenLimit)"
-        >
-        </span>
-        <span
-          class="err-dot"
-          title="Model has validation errors"
-          x-show="$store.app.modelHasVisibleError(p.id, m.id)"
-        >
-        </span>
         <span class="model-hover-actions" {...{ 'x-on:click.stop': '' }}>
           <button
             type="button"
@@ -96,6 +84,18 @@ export function ModelCard() {
           >
             <IconArrowDown size={11} />
           </button>
+        </span>
+        <span
+          class="err-dot"
+          title="Model has validation errors"
+          x-show="$store.app.modelHasVisibleError(p.id, m.id)"
+        >
+        </span>
+        <span
+          class="model-ctx-pill"
+          x-show="$store.app.fmtCtx(m.contextTokenLimit)"
+          x-text="$store.app.fmtCtx(m.contextTokenLimit)"
+        >
         </span>
         <label
           class="model-switch"

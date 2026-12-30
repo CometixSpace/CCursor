@@ -18,18 +18,6 @@ export function ProviderAccordion() {
           <IconChevron size={12} />
         </span>
         <span class="acc-title" {...{ 'x-text': '$store.app.getDraft(p.id).name || \'(unnamed)\'' }}></span>
-        <span
-          class="acc-type"
-          {...{ 'x-text': '$store.app.providerMeta($store.app.getDraft(p.id).type).shortLabel' }}
-        >
-        </span>
-        <span
-          class="acc-meta"
-          title="Enabled / total models"
-          {...{ 'x-text': '$store.app.modelCountLabel(p.id)' }}
-        >
-        </span>
-        <span class="acc-dot" title="Unsaved changes" {...{ 'x-show': '$store.app.isDirty(p.id)' }}></span>
         <span class="acc-hover-actions" {...{ 'x-on:click.stop': '' }}>
           <button
             type="button"
@@ -57,6 +45,18 @@ export function ProviderAccordion() {
           >
             <IconArrowDown size={11} />
           </button>
+        </span>
+        <span class="acc-dot" title="Unsaved changes" {...{ 'x-show': '$store.app.isDirty(p.id)' }}></span>
+        <span
+          class="acc-type"
+          {...{ 'x-text': '$store.app.providerMeta($store.app.getDraft(p.id).type).shortLabel' }}
+        >
+        </span>
+        <span
+          class="acc-meta"
+          title="Enabled / total models"
+          {...{ 'x-text': '$store.app.modelCountLabel(p.id)' }}
+        >
         </span>
       </div>
 
