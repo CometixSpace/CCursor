@@ -1,28 +1,4 @@
-/**
- * CustomSelect — 完全自定义样式的下拉选择器, 替代浏览器原生 <select>
- *
- * 原生 <select> 的 <option> 展开面板由浏览器接管, 无法用 CSS 覆盖。
- * 这里用 div + Alpine.js 状态实现, 样式完全跟随 VS Code 主题变量。
- *
- * 特性:
- *   - 点击 trigger 展开/收起
- *   - 点击选项后关闭 + 触发 changeExpr
- *   - 点击外部自动关闭
- *   - ESC 关闭
- *   - 键盘上下键导航 + Enter 选中
- *
- * 用法:
- *   <CustomSelect
- *     valueExpr="$store.app.getDraft(p.id).type"
- *     changeExpr="$store.app.updateField(p.id, 'type', $value)"
- *     options={[
- *       { value: 'anthropic', label: 'anthropic' },
- *       { value: 'openai-chat', label: 'openai-chat' },
- *     ]}
- *   />
- *
- *   changeExpr 中的 $value 占位符会被替换为选中项的值字符串字面量 (带引号)。
- */
+import { IconCheck, IconChevron } from './icons'
 
 export interface CustomSelectOption {
   value: string
@@ -32,49 +8,63 @@ export interface CustomSelectOption {
 export interface CustomSelectProps {
   /** Alpine 表达式读取当前值 */
   valueExpr: string
-  /**
-   * 选中时触发的 Alpine 表达式; $value 占位符替换为字面量值
-   * e.g. "$store.app.updateField(p.id, 'type', $value)"
-   */
+  /** 选中时触发的 Alpine 表达式; $value 占位符替换为字面量值 */
   changeExpr: string
   options: CustomSelectOption[]
   placeholder?: string
   title?: string
+  compact?: boolean
 }
 
-export function CustomSelect({ valueExpr, changeExpr, options, placeholder, title }: CustomSelectProps) {
-  // 构造"读当前值 → 查 label"的 Alpine 表达式 (不依赖 store 辅助方法, 表达式自包含)
-  // 结果: 三元链 ${valueExpr}==='a'?'A':(${valueExpr}==='b'?'B':placeholder)
+/**
+ * CustomSelect — 主题感知的自定义下拉选择器 (支持完整键盘 ↑/↓/Enter/Escape 导航)
+ */
+export function CustomSelect({ valueExpr, changeExpr, options, placeholder, title, compact }: CustomSelectProps) {
   const labelExpr = options.reduceRight(
     (acc, opt) => `(${valueExpr})===${JSON.stringify(opt.value)}?${JSON.stringify(opt.label)}:${acc}`,
     JSON.stringify(placeholder ?? ''),
   )
+  const valuesLiteral = JSON.stringify(options.map(o => o.value))
+  const selectByIndexExpr = `(() => { const _vals = ${valuesLiteral}; const _v = _vals[hover]; if (_v !== undefined) { const $value = _v; ${changeExpr}; open = false; } })()`
+  const openAndSyncHover = `open = !open; if (open) { const _vals = ${valuesLiteral}; const _i = _vals.indexOf(${valueExpr}); hover = _i >= 0 ? _i : 0; }`
+  const navDown = `if (!open) { ${openAndSyncHover}; return; } hover = (hover + 1) % ${options.length}`
+  const navUp = `if (!open) { ${openAndSyncHover}; return; } hover = (hover - 1 + ${options.length}) % ${options.length}`
 
   return (
     <div
-      class="custom-select"
-      x-data="{ open: false, hover: -1 }"
+      class={compact ? 'custom-select compact' : 'custom-select'}
+      x-data="{ open: false, hover: 0 }"
       {...{ 'x-on:click.outside': 'open = false' }}
       {...(title ? { title } : {})}
     >
       <button
         type="button"
         class="custom-select-trigger"
-        x-on:click="open = !open"
+        x-bind:aria-expanded="open"
+        x-on:click={openAndSyncHover}
+        {...{ 'x-on:keydown.arrow-down.prevent': navDown }}
+        {...{ 'x-on:keydown.arrow-up.prevent': navUp }}
+        {...{ 'x-on:keydown.enter.prevent': `if (open) { ${selectByIndexExpr} } else { ${openAndSyncHover} }` }}
         {...{ 'x-on:keydown.escape.prevent': 'open = false' }}
       >
         <span class="custom-select-label" x-text={labelExpr}></span>
-        <span class="custom-select-caret" x-text="open ? '▲' : '▼'"></span>
+        <span class="custom-select-caret" x-bind:class="{ 'open': open }">
+          <IconChevron size={11} />
+        </span>
       </button>
-      <div class="custom-select-dropdown" x-show="open" x-cloak>
+      <div class="custom-select-dropdown" role="listbox" x-show="open" x-cloak>
         {options.map((opt, idx) => (
           <div
             class="custom-select-option"
+            role="option"
             x-bind:class={`{ 'selected': (${valueExpr}) === ${JSON.stringify(opt.value)}, 'hover': hover === ${idx} }`}
             x-on:mouseenter={`hover = ${idx}`}
             x-on:click={`${changeExpr.replaceAll('$value', JSON.stringify(opt.value))}; open = false`}
           >
-            {opt.label}
+            <span class="custom-select-option-text">{opt.label}</span>
+            <span class="custom-select-check" x-show={`(${valueExpr}) === ${JSON.stringify(opt.value)}`}>
+              <IconCheck size={12} />
+            </span>
           </div>
         ))}
       </div>

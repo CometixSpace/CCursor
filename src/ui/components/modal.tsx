@@ -1,20 +1,42 @@
+import { IconClose } from './icons'
+
 /**
- * 通用 Modal 组件 — 浮动顶层对话框，可复用。
- *
- * showExpr: Alpine 表达式控制显隐 (如 "$store.app.searchDialogOpen")
- * title: 标题文字
+ * 通用 Modal 组件 — Flex 固定头尾 + 内部可滚动 body，避免窄矮视口溢出遮挡底部按钮
  */
-export function Modal({ showExpr, title, children }: { showExpr: string, title: string, children: any }) {
+export function Modal({
+  showExpr,
+  closeExpr,
+  title,
+  headerExtra,
+  footer,
+  children,
+}: {
+  showExpr: string
+  closeExpr?: string
+  title: string
+  headerExtra?: any
+  footer?: any
+  children: any
+}) {
+  const onClose = closeExpr || `${showExpr} = false`
   return (
-    <div class="modal-backdrop" x-show={showExpr} x-cloak {...{ 'x-on:click.self': `${showExpr} = false` }}>
-      <div class="modal-dialog">
+    <div class="modal-backdrop" x-show={showExpr} x-cloak {...{ 'x-on:click.self': onClose }}>
+      <div class="modal-dialog" role="dialog" aria-modal="true">
         <div class="modal-header">
           <span class="modal-title">{title}</span>
-          <button class="modal-close" x-on:click={`${showExpr} = false`}>&times;</button>
+          <button type="button" class="icon-btn" title="Close (Esc)" x-on:click={onClose}>
+            <IconClose size={14} />
+          </button>
         </div>
+        {headerExtra}
         <div class="modal-body">
           {children}
         </div>
+        {footer && (
+          <div class="modal-footer">
+            {footer}
+          </div>
+        )}
       </div>
     </div>
   )

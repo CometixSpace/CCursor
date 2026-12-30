@@ -1,4 +1,5 @@
 import { CustomSelect } from './custom-select'
+import { IconEye, IconEyeOff, IconGlobe } from './icons'
 import { Modal } from './modal'
 
 const SEARCH_PROVIDERS = [
@@ -22,35 +23,60 @@ const FETCH_PROVIDERS = [
 export function WebToolsButton() {
   return (
     <button
-      class="search-btn"
-      x-on:click="$store.app.webToolsOpen = true"
-      title="Configure search and fetch providers"
+      type="button"
+      class="btn-sm secondary webtools-btn"
+      x-on:click="$store.app.openWebTools()"
+      title="Configure web search and fetch providers"
     >
-      Web Tools
+      <IconGlobe size={12} />
+      <span>Web</span>
+      <span
+        class="count-badge"
+        x-show="$store.app.webToolsActiveCount > 0"
+        x-text="$store.app.webToolsActiveCount"
+      >
+      </span>
     </button>
   )
 }
 
 export function WebToolsDialog() {
-  return (
-    <Modal showExpr="$store.app.webToolsOpen" title="Web Tools">
-      <div class="wt-tabs">
-        <button
-          class="wt-tab"
-          x-bind:class="{ active: $store.app.webToolsTab === 'search' }"
-          x-on:click="$store.app.webToolsTab = 'search'"
-        >
-          Search
-        </button>
-        <button
-          class="wt-tab"
-          x-bind:class="{ active: $store.app.webToolsTab === 'fetch' }"
-          x-on:click="$store.app.webToolsTab = 'fetch'"
-        >
-          Fetch
-        </button>
-      </div>
+  const tabs = (
+    <div class="wt-tabs">
+      <button
+        type="button"
+        class="wt-tab"
+        x-bind:class="{ active: $store.app.webToolsTab === 'search' }"
+        x-on:click="$store.app.webToolsTab = 'search'"
+      >
+        Search
+      </button>
+      <button
+        type="button"
+        class="wt-tab"
+        x-bind:class="{ active: $store.app.webToolsTab === 'fetch' }"
+        x-on:click="$store.app.webToolsTab = 'fetch'"
+      >
+        Fetch
+      </button>
+    </div>
+  )
 
+  const footer = (
+    <div class="search-dialog-actions">
+      <button type="button" class="btn-sm ghost" x-on:click="$store.app.closeWebTools()">Cancel</button>
+      <button type="button" class="btn-sm" x-on:click="$store.app.saveWebTools()">Save</button>
+    </div>
+  )
+
+  return (
+    <Modal
+      showExpr="$store.app.webToolsOpen"
+      closeExpr="$store.app.closeWebTools()"
+      title="Web Tools"
+      headerExtra={tabs}
+      footer={footer}
+    >
       {/* ── Search Tab ── */}
       <div x-show="$store.app.webToolsTab === 'search'">
         <div class="search-providers">
@@ -72,21 +98,27 @@ export function WebToolsDialog() {
                 </label>
               </div>
               {(sp.needsKey || sp.type === 'searxng') && (
-                <div class="search-provider-key" x-show={`$store.app.isSearchProviderEnabled('${sp.type}')`}>
-                  <input
-                    type="password"
-                    placeholder={sp.needsKey ? 'API Key' : 'API Key (optional)'}
-                    x-bind:value={`$store.app.getSearchProviderKey('${sp.type}')`}
-                    x-on:input={`$store.app.setSearchProviderKey('${sp.type}', $event.target.value)`}
-                    autocomplete="off"
-                  />
+                <div class="search-provider-key" x-show={`$store.app.isSearchProviderEnabled('${sp.type}')`} x-cloak>
+                  <div class="input-reveal" x-data="{ show: false }">
+                    <input
+                      x-bind:type="show ? 'text' : 'password'"
+                      placeholder={sp.needsKey ? 'API Key' : 'API Key (optional)'}
+                      x-effect={`if(document.activeElement !== $el) $el.value = $store.app.getSearchProviderKey('${sp.type}')`}
+                      x-on:input={`$store.app.setSearchProviderKey('${sp.type}', $event.target.value)`}
+                      autocomplete="off"
+                    />
+                    <button type="button" class="reveal-btn" x-on:click="show = !show" title="Toggle visibility">
+                      <span x-show="!show"><IconEye size={13} /></span>
+                      <span x-show="show" x-cloak><IconEyeOff size={13} /></span>
+                    </button>
+                  </div>
                   {(sp.type === 'firecrawl' || sp.type === 'searxng') && (
                     <input
                       type="text"
+                      class="wt-sub-input"
                       placeholder={sp.type === 'searxng' ? 'Base URL (required, https://...)' : 'Base URL (optional, default: api.firecrawl.dev)'}
-                      x-bind:value={`$store.app.getSearchProviderBaseUrl('${sp.type}')`}
+                      x-effect={`if(document.activeElement !== $el) $el.value = $store.app.getSearchProviderBaseUrl('${sp.type}')`}
                       x-on:input={`$store.app.setSearchProviderBaseUrl('${sp.type}', $event.target.value)`}
-                      style="margin-top:4px"
                     />
                   )}
                 </div>
@@ -100,28 +132,31 @@ export function WebToolsDialog() {
                 x-bind:checked="$store.app.webTools?.search?.parallel === true"
                 x-on:change="$store.app.setSearchOption('parallel', $event.target.checked)"
               />
-              {' Parallel Search'}
+              <span>Parallel Search</span>
             </label>
             <div class="search-max-results">
-              <label>Max Results</label>
-              <CustomSelect
-                valueExpr="String($store.app.webTools?.search?.maxResults || 5)"
-                changeExpr="$store.app.setSearchOption('maxResults', Number($value))"
-                options={[
-                  { value: '5', label: '5' },
-                  { value: '10', label: '10' },
-                  { value: '15', label: '15' },
-                  { value: '20', label: '20' },
-                  { value: '25', label: '25' },
-                ]}
-              />
+              <span>Max</span>
+              <div class="wt-max-select">
+                <CustomSelect
+                  compact
+                  valueExpr="String($store.app.webTools?.search?.maxResults || 5)"
+                  changeExpr="$store.app.setSearchOption('maxResults', Number($value))"
+                  options={[
+                    { value: '5', label: '5' },
+                    { value: '10', label: '10' },
+                    { value: '15', label: '15' },
+                    { value: '20', label: '20' },
+                    { value: '25', label: '25' },
+                  ]}
+                />
+              </div>
             </div>
           </div>
         </div>
       </div>
 
       {/* ── Fetch Tab ── */}
-      <div x-show="$store.app.webToolsTab === 'fetch'">
+      <div x-show="$store.app.webToolsTab === 'fetch'" x-cloak>
         <div class="fetch-providers">
           {FETCH_PROVIDERS.map(fp => (
             <div class="fetch-provider-card" key={fp.type}>
@@ -137,42 +172,49 @@ export function WebToolsDialog() {
               </label>
               <div class="fetch-provider-hint">{fp.hint}</div>
               {fp.type === 'jina' && (
-                <div class="search-provider-key" x-show="$store.app.webTools?.fetch?.provider === 'jina'">
-                  <input
-                    type="password"
-                    placeholder="API Key (optional)"
-                    x-bind:value="$store.app.webTools?.fetch?.jina?.apiKey || ''"
-                    x-on:input="$store.app.setFetchKey('jina', 'apiKey', $event.target.value)"
-                    autocomplete="off"
-                  />
+                <div class="search-provider-key" x-show="$store.app.webTools?.fetch?.provider === 'jina'" x-cloak>
+                  <div class="input-reveal" x-data="{ show: false }">
+                    <input
+                      x-bind:type="show ? 'text' : 'password'"
+                      placeholder="API Key (optional)"
+                      x-effect="if(document.activeElement !== $el) $el.value = $store.app.webTools?.fetch?.jina?.apiKey || ''"
+                      x-on:input="$store.app.setFetchKey('jina', 'apiKey', $event.target.value)"
+                      autocomplete="off"
+                    />
+                    <button type="button" class="reveal-btn" x-on:click="show = !show" title="Toggle visibility">
+                      <span x-show="!show"><IconEye size={13} /></span>
+                      <span x-show="show" x-cloak><IconEyeOff size={13} /></span>
+                    </button>
+                  </div>
                 </div>
               )}
               {fp.type === 'firecrawl' && (
-                <div class="search-provider-key" x-show="$store.app.webTools?.fetch?.provider === 'firecrawl'">
-                  <input
-                    type="password"
-                    placeholder="API Key"
-                    x-bind:value="$store.app.webTools?.fetch?.firecrawl?.apiKey || ''"
-                    x-on:input="$store.app.setFetchKey('firecrawl', 'apiKey', $event.target.value)"
-                    autocomplete="off"
-                  />
+                <div class="search-provider-key" x-show="$store.app.webTools?.fetch?.provider === 'firecrawl'" x-cloak>
+                  <div class="input-reveal" x-data="{ show: false }">
+                    <input
+                      x-bind:type="show ? 'text' : 'password'"
+                      placeholder="API Key"
+                      x-effect="if(document.activeElement !== $el) $el.value = $store.app.webTools?.fetch?.firecrawl?.apiKey || ''"
+                      x-on:input="$store.app.setFetchKey('firecrawl', 'apiKey', $event.target.value)"
+                      autocomplete="off"
+                    />
+                    <button type="button" class="reveal-btn" x-on:click="show = !show" title="Toggle visibility">
+                      <span x-show="!show"><IconEye size={13} /></span>
+                      <span x-show="show" x-cloak><IconEyeOff size={13} /></span>
+                    </button>
+                  </div>
                   <input
                     type="text"
+                    class="wt-sub-input"
                     placeholder="Base URL (optional, default: api.firecrawl.dev)"
-                    x-bind:value="$store.app.webTools?.fetch?.firecrawl?.baseUrl || ''"
+                    x-effect="if(document.activeElement !== $el) $el.value = $store.app.webTools?.fetch?.firecrawl?.baseUrl || ''"
                     x-on:input="$store.app.setFetchKey('firecrawl', 'baseUrl', $event.target.value)"
-                    style="margin-top:4px"
                   />
                 </div>
               )}
             </div>
           ))}
         </div>
-      </div>
-
-      <div class="search-dialog-actions">
-        <button x-on:click="$store.app.saveWebTools()">Save</button>
-        <button class="ghost" x-on:click="$store.app.webToolsOpen = false">Cancel</button>
       </div>
     </Modal>
   )
