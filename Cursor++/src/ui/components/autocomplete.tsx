@@ -1,4 +1,4 @@
-/** Autocomplete 下拉浮层 — 嵌套在 model-card 的 API Model 字段内 */
+/** Autocomplete 下拉浮层 — 区分 loading 与 0 命中空态 */
 export function Autocomplete() {
   return (
     <div
@@ -6,9 +6,14 @@ export function Autocomplete() {
       x-show="$store.app.ac && $store.app.ac.pid === p.id && $store.app.ac.mid === m.id"
       x-cloak
     >
-      {/* 结果未到达时显示 loading */}
-      <div class="ac-loading" x-show="!$store.app.ac?.results?.length">
+      <div class="ac-loading" x-show="$store.app.ac?.loading">
         <span class="ac-spinner"></span>
+      </div>
+      <div
+        class="ac-empty"
+        x-show="!$store.app.ac?.loading && !($store.app.ac?.results?.length)"
+      >
+        No catalog matches — enter any custom model ID
       </div>
       <template x-for="(r, i) in ($store.app.ac?.results || [])" x-bind:key="r.id + '-' + i">
         <div
@@ -18,11 +23,14 @@ export function Autocomplete() {
         >
           <div class="ac-name">
             <span x-text="r.name"></span>
-            <span style="opacity:.55;font-weight:normal"> · </span>
-            <span style="opacity:.55;font-weight:normal" x-text="r.providerName"></span>
+            <span class="ac-provider" x-text="r.providerName"></span>
           </div>
           <div class="ac-id" x-text="r.id"></div>
-          <div class="ac-meta" x-text="'ctx ' + $store.app.fmtCtx(r.contextLimit) + (r.reasoning ? ' · thinking' : '') + (r.toolCall ? ' · tools' : '') + (r.hasImages ? ' · images' : '')"></div>
+          <div
+            class="ac-meta"
+            x-text="$store.app.fmtCtx(r.contextLimit) + (r.outputLimit ? ' / ' + $store.app.fmtCtx(r.outputLimit) + ' out' : '') + (r.reasoning ? ' · Thinking' : '') + (r.toolCall ? ' · Agent' : '') + (r.hasImages ? ' · Images' : '')"
+          >
+          </div>
         </div>
       </template>
     </div>

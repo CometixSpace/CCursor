@@ -11,19 +11,19 @@
  *   - Alpine store 管理 drafts / expanded / autocomplete 等 UI 状态
  *   - 所有表单交互由 Alpine 响应式处理, 无 innerHTML 重写
  */
-import type { ProviderEntry } from '../server/data/defaults'
+import type { ProviderEntry, ProviderType } from '../server/data/defaults'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as vscode from 'vscode'
-import { bumpRefreshSignal } from '../server'
+import { bumpRefreshSignal, pushPanelStateUpdate } from '../server'
 import { searchCatalog } from '../server/config/catalogStore'
 import { updateProviders } from '../server/config/providersStore'
 import { resetProviderInstanceCache } from '../server/handlers/llm/providerRuntime'
 import { renderHtml } from './components/layout'
+import { fetchRemoteModelsForProvider } from './remote-models'
 import { getState, onStateChange, refreshState } from './state'
 
 let webviewJsCache: string | null = null
-const RE_TRAILING_SLASH = /\/+$/
 
 function getWebviewJs(extensionPath: string): string {
   if (!webviewJsCache) {
@@ -88,7 +88,8 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           break
         case 'searchCatalog': {
           const query = typeof msg.query === 'string' ? msg.query : ''
-          const results = searchCatalog(query, 30)
+          const providerType = typeof msg.providerType === 'string' ? msg.providerType as ProviderType : undefined
+          const results = searchCatalog(query, 30, providerType)
           this.view?.webview.postMessage({
             type: 'catalogResults',
             requestId: msg.requestId,
@@ -102,63 +103,11 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           const providers = getState().providers || []
           const draft = msg.draft as any
           const p = draft || providers.find((x: any) => x.id === pid)
-          if (!p?.auth?.value) {
-            this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: 'Auth value not set' })
-            break
-          }
-          const baseUrl = (p.baseUrl || '').trim()
-          if (!baseUrl) {
-            this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: 'Base URL not set' })
-            break
-          }
-          const base = baseUrl.replace(RE_TRAILING_SLASH, '')
-          const url = p.type === 'anthropic'
-            ? `${base}/v1/models`
-            : p.type === 'gemini'
-              // Gemini Developer API: GET {host}/v1beta/models (key 走 x-goog-api-key header)
-              ? `${base}/v1beta/models`
-              : `${base}/models`
-          try {
-            const headers: Record<string, string> = {}
-            if (p.type === 'gemini') {
-              headers['x-goog-api-key'] = p.auth.value
-              headers['x-goog-api-client'] = 'google-genai-sdk/2.7.0'
-            }
-            else {
-              headers.Authorization = `Bearer ${p.auth.value}`
-              if (p.type === 'anthropic') {
-                headers['x-api-key'] = p.auth.value
-                headers['anthropic-version'] = '2023-06-01'
-              }
-            }
-            if (p.headers && typeof p.headers === 'object') {
-              for (const [k, v] of Object.entries(p.headers)) {
-                if (typeof v === 'string')
-                  headers[k] = v
-              }
-            }
-            const resp = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) })
-            if (!resp.ok) {
-              const body = await resp.text().catch(() => '')
-              this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: `${resp.status} ${resp.statusText}: ${body.slice(0, 200)}` })
-              break
-            }
-            const json = await resp.json() as any
-            const raw = json.data || json.models || []
-            const models = raw.map((m: any) => ({
-              // OpenAI: m.id; Anthropic: m.id; Gemini: m.name (e.g. "models/gemini-2.5-flash")
-              id: m.id || m.name || m.model || '',
-              created: m.created || 0,
-              ownedBy: m.owned_by || '',
-              displayName: m.displayName || '',
-            })).filter((m: any) => m.id)
-            models.sort((a: any, b: any) => (b.created || 0) - (a.created || 0))
-            this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, models })
-          }
-          catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err)
-            this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: errMsg })
-          }
+          const outcome = await fetchRemoteModelsForProvider(p)
+          if (!outcome.ok)
+            this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: outcome.error })
+          else
+            this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, models: outcome.models })
           break
         }
         case 'saveWebTools': {
@@ -167,6 +116,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
             await updateWebTools((draft) => {
               Object.assign(draft, msg.config)
             })
+            pushPanelStateUpdate()
             await refreshState()
             this.postState()
           }
@@ -186,6 +136,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
             })
             resetProviderInstanceCache()
             bumpRefreshSignal()
+            pushPanelStateUpdate()
             const state = await refreshState()
             this.postState()
             if (requestId) {

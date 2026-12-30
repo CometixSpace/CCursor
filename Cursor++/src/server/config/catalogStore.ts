@@ -20,6 +20,7 @@
  *   - 模糊搜索走 fuse.js,只索引 id + name —— 符合用户"按模型名找"的直觉
  *   - 文件 1.7MB / 4000+ 模型, 全量推给 webview 太重 → 只推搜索结果
  */
+import type { ProviderType } from '../data/defaults'
 import { readFileSync } from 'node:fs'
 import Fuse from 'fuse.js'
 import { logger } from '../logger'
@@ -141,22 +142,97 @@ function loadCatalog(): CatalogEntry[] {
   }
 }
 
+const PREFERRED_PROVIDER_KEYS: Record<ProviderType, readonly string[]> = {
+  'anthropic': ['anthropic'],
+  'openai-chat': ['openai'],
+  'openai-responses': ['openai'],
+  'gemini': ['google', 'google-vertex'],
+}
+
+function providerRank(entry: CatalogEntry, providerType?: ProviderType): number {
+  if (!providerType)
+    return 0
+  const preferred = PREFERRED_PROVIDER_KEYS[providerType]
+  if (!preferred)
+    return 0
+  const idx = preferred.indexOf(entry.providerKey)
+  return idx >= 0 ? idx : preferred.length + 1
+}
+
+function sortEntries(entries: CatalogEntry[], providerType?: ProviderType): CatalogEntry[] {
+  return [...entries].sort((a, b) => {
+    const rankDiff = providerRank(a, providerType) - providerRank(b, providerType)
+    if (rankDiff !== 0)
+      return rankDiff
+    return (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '')
+  })
+}
+
+function normalizeModelId(id: string): string {
+  return id
+    .trim()
+    .toLowerCase()
+    .replace(/^models\//, '')
+}
+
+function stripVendorPrefix(id: string): string {
+  const idx = id.lastIndexOf('/')
+  return idx >= 0 ? id.slice(idx + 1) : id
+}
+
 /**
  * Fuse.js 模糊搜索 id + name,返回前 N 条。
- * query 为空时返回按 releaseDate 降序的最新条目 (browse 模式)。
+ * query 为空时返回按 providerType 优先 + releaseDate 降序的最新条目 (browse 模式)。
  */
-export function searchCatalog(query: string, limit = 20): CatalogEntry[] {
+export function searchCatalog(query: string, limit = 20, providerType?: ProviderType): CatalogEntry[] {
   const entries = loadCatalog()
   if (!query.trim()) {
-    return [...entries]
-      .sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''))
-      .slice(0, limit)
+    return sortEntries(entries, providerType).slice(0, limit)
   }
   if (!fuse)
     return []
-  return fuse.search(query, { limit })
-    .map(r => r.item)
-    .sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''))
+  // 多取一些候选以便在 providerType 提权排序后仍保留最佳上游条目
+  const rawLimit = providerType ? Math.max(limit * 3, 60) : limit
+  const matched = fuse.search(query, { limit: rawLimit }).map(r => r.item)
+  return sortEntries(matched, providerType).slice(0, limit)
+}
+
+/**
+ * 根据远程 /v1/models 返回的 modelId 精准/规范化匹配一条最优 Catalog 条目，
+ * 用于 Fetch 列表预览与一键/批量导入自动回填上下文和能力参数。
+ */
+export function matchCatalogEntry(modelId: string, providerType?: ProviderType): CatalogEntry | null {
+  const norm = normalizeModelId(modelId)
+  if (!norm)
+    return null
+  const entries = loadCatalog()
+  if (!entries.length)
+    return null
+
+  const bare = stripVendorPrefix(norm)
+
+  // 1. 精确 id 匹配
+  const exact = entries.filter(e => normalizeModelId(e.id) === norm)
+  if (exact.length > 0)
+    return sortEntries(exact, providerType)[0]
+
+  // 2. 去 vendor 前缀后的精确匹配 (如 openrouter 的 "anthropic/claude-sonnet-4-5" 或中转前缀)
+  const bareMatches = entries.filter(e => stripVendorPrefix(normalizeModelId(e.id)) === bare)
+  if (bareMatches.length > 0)
+    return sortEntries(bareMatches, providerType)[0]
+
+  // 3. 去掉常见日期后缀 (如 -20250929 / -2025-04-14) 后的匹配
+  const noDate = bare.replace(/-(?:20\d{2}-?\d{2}-?\d{2}|\d{8})$/, '')
+  if (noDate !== bare) {
+    const datedMatches = entries.filter((e) => {
+      const eBare = stripVendorPrefix(normalizeModelId(e.id))
+      return eBare === noDate || eBare.replace(/-(?:20\d{2}-?\d{2}-?\d{2}|\d{8})$/, '') === noDate
+    })
+    if (datedMatches.length > 0)
+      return sortEntries(datedMatches, providerType)[0]
+  }
+
+  return null
 }
 
 /** 测试用 */
