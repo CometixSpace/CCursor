@@ -92,7 +92,7 @@ export async function check() {
       console.log(fail('Molten renderer module entry not found (index.html <script type="module">)'));
       allOk = false;
     } else {
-      const m = inspectMoltenPatch(paths);
+      const m = inspectMoltenPatch(paths, { verifyAnchors: true });
       const entryName = entry.split(/[\\/]/).pop();
       console.log(ok(`Renderer hook (molten): ${m.hook ? 'injected' : 'matchable'} (${entryName})`));
       if (m.csp) console.log(ok('Molten CSP connect-src: local BYOK server allowed'));
@@ -101,14 +101,19 @@ export async function check() {
         console.log(fail('Molten CSP connect-src directive not found'));
         allOk = false;
       }
-      if (m.refreshAnchor) console.log(ok(`Molten model refresh bridge: ${m.refresh ? 'injected' : 'matchable'}`));
-      else console.log(info('Molten model refresh anchor not present (pre-3.32, OK)'));
+      if (!m.refreshCatalogPresent) console.log(info('Molten model refresh catalog not present (pre-3.31, OK)'));
+      else if (m.refresh) console.log(ok('Molten model refresh bridge: injected'));
+      else if (m.refreshAnchor) console.log(ok(`Molten model refresh bridge: matchable (${m.refreshDetail})`));
+      else {
+        console.log(fail(`Molten model refresh bridge: ${m.refreshError || 'AST target not found'}`));
+        allOk = false;
+      }
       if (m.enginePresent) {
         console.log(ok(`Molten engine HTTP/1.1 router: ${m.engineRouter ? 'injected' : 'matchable'}`));
         if (m.engineHttp11) console.log(ok('Molten engine http1.1 transport: forced'));
-        else if (m.engineHttp11Anchor) console.log(ok('Molten engine http1.1 transport: matchable'));
+        else if (m.engineHttp11Anchor) console.log(ok(`Molten engine http1.1 transport: matchable (${m.engineHttp11Detail})`));
         else {
-          console.log(fail('Molten engine http1.1 transport anchor not found'));
+          console.log(fail(`Molten engine http1.1 transport: ${m.engineHttp11Error || 'AST target not found'}`));
           allOk = false;
         }
       } else {
