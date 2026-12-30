@@ -11,12 +11,12 @@
  *   - Alpine store 管理 drafts / expanded / autocomplete 等 UI 状态
  *   - 所有表单交互由 Alpine 响应式处理, 无 innerHTML 重写
  */
-import type { ProviderEntry } from '../server/data/defaults'
+import type { ProviderEntry, ProviderType } from '../server/data/defaults'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as vscode from 'vscode'
 import { bumpRefreshSignal } from '../server'
-import { searchCatalog } from '../server/config/catalogStore'
+import { matchCatalogEntry, searchCatalog } from '../server/config/catalogStore'
 import { updateProviders } from '../server/config/providersStore'
 import { resetProviderInstanceCache } from '../server/handlers/llm/providerRuntime'
 import { renderHtml } from './components/layout'
@@ -24,6 +24,24 @@ import { getState, onStateChange, refreshState } from './state'
 
 let webviewJsCache: string | null = null
 const RE_TRAILING_SLASH = /\/+$/
+const RE_GEMINI_MODELS_PREFIX = /^models\//
+
+const DEFAULT_FETCH_BASE_URLS: Record<ProviderType, string> = {
+  'anthropic': 'https://api.anthropic.com',
+  'openai-chat': 'https://api.openai.com/v1',
+  'openai-responses': 'https://api.openai.com/v1',
+  'gemini': 'https://generativelanguage.googleapis.com',
+}
+
+function buildRemoteModelsUrl(type: ProviderType, rawBaseUrl: string): string {
+  const effective = (rawBaseUrl || '').trim() || DEFAULT_FETCH_BASE_URLS[type] || ''
+  const base = effective.replace(RE_TRAILING_SLASH, '')
+  if (type === 'anthropic')
+    return base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`
+  if (type === 'gemini')
+    return base.endsWith('/v1beta') ? `${base}/models` : `${base}/v1beta/models`
+  return `${base}/models`
+}
 
 function getWebviewJs(extensionPath: string): string {
   if (!webviewJsCache) {
@@ -88,7 +106,8 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           break
         case 'searchCatalog': {
           const query = typeof msg.query === 'string' ? msg.query : ''
-          const results = searchCatalog(query, 30)
+          const providerType = typeof msg.providerType === 'string' ? msg.providerType as ProviderType : undefined
+          const results = searchCatalog(query, 30, providerType)
           this.view?.webview.postMessage({
             type: 'catalogResults',
             requestId: msg.requestId,
@@ -102,57 +121,80 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           const providers = getState().providers || []
           const draft = msg.draft as any
           const p = draft || providers.find((x: any) => x.id === pid)
-          if (!p?.auth?.value) {
+          if (!p?.auth?.value?.trim()) {
             this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: 'Auth value not set' })
             break
           }
-          const baseUrl = (p.baseUrl || '').trim()
-          if (!baseUrl) {
+          const pType = (p.type || 'anthropic') as ProviderType
+          const url = buildRemoteModelsUrl(pType, p.baseUrl || '')
+          if (!url || url === '/models') {
             this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: 'Base URL not set' })
             break
           }
-          const base = baseUrl.replace(RE_TRAILING_SLASH, '')
-          const url = p.type === 'anthropic'
-            ? `${base}/v1/models`
-            : p.type === 'gemini'
-              // Gemini Developer API: GET {host}/v1beta/models (key 走 x-goog-api-key header)
-              ? `${base}/v1beta/models`
-              : `${base}/models`
           try {
             const headers: Record<string, string> = {}
-            if (p.type === 'gemini') {
-              headers['x-goog-api-key'] = p.auth.value
+            if (pType === 'gemini') {
+              headers['x-goog-api-key'] = p.auth.value.trim()
               headers['x-goog-api-client'] = 'google-genai-sdk/2.7.0'
             }
-            else {
-              headers.Authorization = `Bearer ${p.auth.value}`
-              if (p.type === 'anthropic') {
-                headers['x-api-key'] = p.auth.value
-                headers['anthropic-version'] = '2023-06-01'
+            else if (pType === 'anthropic') {
+              headers['anthropic-version'] = '2023-06-01'
+              if (p.auth.kind === 'token') {
+                headers.Authorization = `Bearer ${p.auth.value.trim()}`
               }
+              else {
+                headers['x-api-key'] = p.auth.value.trim()
+                headers.Authorization = `Bearer ${p.auth.value.trim()}`
+              }
+            }
+            else {
+              headers.Authorization = `Bearer ${p.auth.value.trim()}`
             }
             if (p.headers && typeof p.headers === 'object') {
               for (const [k, v] of Object.entries(p.headers)) {
-                if (typeof v === 'string')
-                  headers[k] = v
+                if (typeof v === 'string' && k.trim())
+                  headers[k.trim()] = v
               }
             }
-            const resp = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) })
+            const resp = await fetch(url, { headers, signal: AbortSignal.timeout(12_000) })
             if (!resp.ok) {
               const body = await resp.text().catch(() => '')
-              this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: `${resp.status} ${resp.statusText}: ${body.slice(0, 200)}` })
+              this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, error: `${resp.status} ${resp.statusText}${body ? `: ${body.slice(0, 180)}` : ''}` })
               break
             }
             const json = await resp.json() as any
-            const raw = json.data || json.models || []
-            const models = raw.map((m: any) => ({
+            const raw = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : []
+            const seenIds = new Set<string>()
+            const models = raw.map((m: any) => {
               // OpenAI: m.id; Anthropic: m.id; Gemini: m.name (e.g. "models/gemini-2.5-flash")
-              id: m.id || m.name || m.model || '',
-              created: m.created || 0,
-              ownedBy: m.owned_by || '',
-              displayName: m.displayName || '',
-            })).filter((m: any) => m.id)
-            models.sort((a: any, b: any) => (b.created || 0) - (a.created || 0))
+              const rawId = String(m.id || m.name || m.model || '').trim()
+              const id = pType === 'gemini' ? rawId.replace(RE_GEMINI_MODELS_PREFIX, '') : rawId
+              const matched = id ? matchCatalogEntry(id, pType) : null
+              return {
+                id,
+                created: m.created || 0,
+                ownedBy: m.owned_by || '',
+                displayName: m.display_name || m.displayName || '',
+                catalog: matched
+                  ? {
+                      id: matched.id,
+                      name: matched.name,
+                      providerName: matched.providerName,
+                      contextLimit: matched.contextLimit,
+                      outputLimit: matched.outputLimit,
+                      reasoning: matched.reasoning,
+                      toolCall: matched.toolCall,
+                      hasImages: matched.hasImages,
+                    }
+                  : null,
+              }
+            }).filter((m: any) => {
+              if (!m.id || seenIds.has(m.id))
+                return false
+              seenIds.add(m.id)
+              return true
+            })
+            models.sort((a: any, b: any) => (b.created || 0) - (a.created || 0) || a.id.localeCompare(b.id))
             this.view?.webview.postMessage({ type: 'remoteModelsResult', pid, models })
           }
           catch (err) {
