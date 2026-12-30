@@ -179,7 +179,7 @@ export async function check() {
     }
   }
 
-  // 3. Legacy Agent process: executable HTTP/1.1 router + wait
+  // 3. Legacy Agent process: executable HTTP/1.1 router + WebSocket guard
   const alwaysLocalOk = checkAlwaysLocalPatch(paths, s => console.log(info(s)));
   if (!alwaysLocalOk) allOk = false;
 

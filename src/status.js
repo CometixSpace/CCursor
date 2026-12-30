@@ -109,7 +109,6 @@ export async function status() {
   const alwaysLocal = inspectAlwaysLocalPatch(paths);
   if (alwaysLocal.present) {
     console.log(alwaysLocal.router ? ok('Legacy Agent HTTP/1.1 router active') : fail('Legacy Agent HTTP/1.1 router missing'));
-    console.log(alwaysLocal.wait ? ok('Legacy Agent server wait active') : fail('Legacy Agent server wait missing'));
     if (alwaysLocal.websocketRequired) {
       console.log(alwaysLocal.websocketDisabled
         ? ok('Legacy Agent WebSocket bypass disabled')
@@ -127,7 +126,6 @@ export async function status() {
   }
   else {
     console.log(agentHost.router ? ok('Agent Host HTTP/1.1 router active') : fail('Agent Host HTTP/1.1 router missing'));
-    console.log(agentHost.wait ? ok('Agent Host server wait active') : fail('Agent Host server wait missing'));
     if (agentHost.turnRouteRequired) {
       console.log(agentHost.turnRoute
         ? ok('Agent Host turn route guarded (BYOK → connect, OFF unchanged)')
