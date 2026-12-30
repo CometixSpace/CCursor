@@ -11,6 +11,14 @@ import { checkProxy39Patch, needsProxy39Patch } from './patch-proxy-39.js';
 import { isInjectCurrent, isInjectPatched } from './patch-inject.js';
 import { findMoltenEntryPath, inspectMoltenPatch } from './patch-molten.js';
 import { hasAgentHostTopology, isAgentHostTopologyGuarded, locateTopologyRhs } from './agent-host-topology.js';
+import {
+  hasAuthFetchBypass,
+  hasAuthServiceRefresh,
+  isAuthFetchGuarded,
+  isAuthServiceCaptured,
+  locateAuthFetchMethod,
+  locateAuthServiceCapture,
+} from './auth-fetch-guard.js';
 
 const ok = s => `\x1b[32m✓ ${s}\x1b[0m`;
 const fail = s => `\x1b[31m✗ ${s}\x1b[0m`;
@@ -54,6 +62,40 @@ export async function check() {
         allOk = false;
       }
     }
+    // Auth REST 通道守卫 (3.36.19+): fetchAuthEndpoint 改走 requestService IPC, 干跑定位方法定义
+    if (!hasAuthFetchBypass(wb)) {
+      console.log(info(`Auth fetch guard (${label}): not present (pre-3.36.19, OK)`));
+    }
+    else if (isAuthFetchGuarded(wb)) {
+      console.log(ok(`Auth fetch guard (${label}): guarded`));
+    }
+    else {
+      try {
+        const target = locateAuthFetchMethod(wb, label);
+        console.log(ok(`Auth fetch guard (${label}): matchable (fetchAuthEndpoint(${target.urlParam}, ${target.initParam}))`));
+      }
+      catch (error) {
+        console.log(fail(`Auth fetch guard (${label}): ${error.message}`));
+        allOk = false;
+      }
+    }
+    // CursorAuthenticationService 引用捕获 (SSE open 立即触发 refreshMembership)
+    if (!hasAuthServiceRefresh(wb)) {
+      console.log(info(`Auth service ref (${label}): not present`));
+    }
+    else if (isAuthServiceCaptured(wb)) {
+      console.log(ok(`Auth service ref (${label}): captured`));
+    }
+    else {
+      try {
+        locateAuthServiceCapture(wb, label);
+        console.log(ok(`Auth service ref (${label}): matchable (this.refreshMembership=)`));
+      }
+      catch (error) {
+        console.log(fail(`Auth service ref (${label}): ${error.message}`));
+        allOk = false;
+      }
+    }
     // 与 patch-inject.js 的 ANCHORS 保持一致 —— 3.17.8 起模块注册键从
     // "out-build/external/bufbuild/connect/callback-client.js" 缩短为
     // "callback-client.js",只取文件名可同时命中新旧两种形态。
@@ -92,23 +134,28 @@ export async function check() {
       console.log(fail('Molten renderer module entry not found (index.html <script type="module">)'));
       allOk = false;
     } else {
-      const m = inspectMoltenPatch(paths);
+      const m = inspectMoltenPatch(paths, { verifyAnchors: true });
       const entryName = entry.split(/[\\/]/).pop();
       console.log(ok(`Renderer hook (molten): ${m.hook ? 'injected' : 'matchable'} (${entryName})`));
-      if (m.csp) console.log(ok('Molten CSP connect-src: local BYOK server allowed'));
-      else if (/connect-src[^;"]*/.test(html)) console.log(ok('Molten CSP connect-src: directive matchable'));
+      if (m.csp) console.log(ok('Molten CSP connect-src & frame-src: local BYOK server allowed'));
+      else if (/connect-src[^;"]*/.test(html)) console.log(ok('Molten CSP connect-src & frame-src: directive matchable'));
       else {
         console.log(fail('Molten CSP connect-src directive not found'));
         allOk = false;
       }
-      if (m.refreshAnchor) console.log(ok(`Molten model refresh bridge: ${m.refresh ? 'injected' : 'matchable'}`));
-      else console.log(info('Molten model refresh anchor not present (pre-3.32, OK)'));
+      if (!m.refreshCatalogPresent) console.log(info('Molten model refresh catalog not present (pre-3.31, OK)'));
+      else if (m.refresh) console.log(ok('Molten model refresh bridge: injected'));
+      else if (m.refreshAnchor) console.log(ok(`Molten model refresh bridge: matchable (${m.refreshDetail})`));
+      else {
+        console.log(fail(`Molten model refresh bridge: ${m.refreshError || 'AST target not found'}`));
+        allOk = false;
+      }
       if (m.enginePresent) {
         console.log(ok(`Molten engine HTTP/1.1 router: ${m.engineRouter ? 'injected' : 'matchable'}`));
         if (m.engineHttp11) console.log(ok('Molten engine http1.1 transport: forced'));
-        else if (m.engineHttp11Anchor) console.log(ok('Molten engine http1.1 transport: matchable'));
+        else if (m.engineHttp11Anchor) console.log(ok(`Molten engine http1.1 transport: matchable (${m.engineHttp11Detail})`));
         else {
-          console.log(fail('Molten engine http1.1 transport anchor not found'));
+          console.log(fail(`Molten engine http1.1 transport: ${m.engineHttp11Error || 'AST target not found'}`));
           allOk = false;
         }
       } else {
@@ -132,7 +179,7 @@ export async function check() {
     }
   }
 
-  // 3. Legacy Agent process: executable HTTP/1.1 router + wait
+  // 3. Legacy Agent process: executable HTTP/1.1 router + WebSocket guard
   const alwaysLocalOk = checkAlwaysLocalPatch(paths, s => console.log(info(s)));
   if (!alwaysLocalOk) allOk = false;
 

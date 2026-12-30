@@ -55,6 +55,7 @@ export function buildNodeHttp11RouterPayload({ guardMarker, processLabel, shared
             var _next=_target;
             if(typeof Request!=="undefined"&&input instanceof Request){try{_next=new Request(_target,input);}catch(_e){_next=_target;}}
             var _opts=init?Object.assign({},init):{};
+            delete _opts.dispatcher;
             _opts.headers=routeHeaders(_opts.headers||(typeof Request!=="undefined"&&_next instanceof Request?_next.headers:undefined));
             return _origFetch.call(globalThis,_next,_opts);
           }

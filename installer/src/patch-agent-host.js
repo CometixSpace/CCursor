@@ -3,16 +3,15 @@
  *
  * Agent Host runs in a dedicated Extension Host role, so the legacy
  * cursor-always-local process router cannot affect its independent transport.
- * This patch installs the shared HTTP/1.1 router in dist/main.js, waits for the
- * local server, and disables the Agent WebSocket selector. Cursor's existing
- * `cursor.general.disableHttp2` policy remains untouched.
+ * This patch installs the shared HTTP/1.1 router in dist/main.js and disables
+ * the Agent WebSocket selector. Cursor's existing `cursor.general.disableHttp2`
+ * policy remains untouched.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import * as acorn from 'acorn';
 import { createBackup } from './backup.js';
 import { updateChecksums } from './checksum.js';
-import { hasActivateWait, injectActivateWait } from './patch-always-local.js';
 import { buildNodeHttp11RouterPayload, isNodeHttp11RouterPatched, stripLegacyRouterPayload } from './node-http11-router.js';
 import { assertTurnRouteShape, guardTurnRoute, isTurnRouteGuarded, mayContainTurnRoute } from './agent-turn-route-guard.js';
 import {
@@ -164,9 +163,6 @@ function prepareAgentHostPatch(paths, log) {
     log?.('  Agent Host HTTP/1.1 whitelist router injected');
   }
 
-  const waited = injectActivateWait(entry, 'agent-host', log);
-  if (!waited.ok) throw new Error('cursor-agent-host activate function not found');
-  entry = waited.source;
   patchedByFile.set(paths.agentHostMain, entry);
 
   let websocketTargets = 0;
@@ -286,7 +282,6 @@ export function inspectAgentHostPatch(paths) {
       fullyPatched: true,
       entryValid: true,
       router: true,
-      wait: true,
       turnRoute: true,
       turnRouteRequired: false,
       networkTargets: [],
@@ -312,7 +307,6 @@ export function inspectAgentHostPatch(paths) {
   const entryValid = Boolean(entry) && isAgentHostEntry(entry);
   if (!entryValid) errors.push('entry fingerprint mismatch');
   const router = Boolean(entry) && isNodeHttp11RouterPatched(entry, AGENT_HOST_ROUTER_MARKER);
-  const wait = Boolean(entry) && hasActivateWait(entry);
 
   // Turn 路由守卫: 存在 eligible 分支的文件必须全部已守卫
   let turnRouteRequired = false;
@@ -399,7 +393,7 @@ export function inspectAgentHostPatch(paths) {
     daemonPatched = daemonValid && daemonRouter && daemonWebsocketDisabled && daemonTurnRoute;
   }
 
-  const fullyPatched = packageValid && entryValid && router && wait && turnRoute
+  const fullyPatched = packageValid && entryValid && router && turnRoute
     && networkTargets.length > 0 && websocketDisabled && daemonPatched && errors.length === 0;
   return {
     present: true,
@@ -407,7 +401,6 @@ export function inspectAgentHostPatch(paths) {
     fullyPatched,
     entryValid,
     router,
-    wait,
     turnRoute,
     turnRouteRequired,
     networkTargets,
@@ -442,7 +435,7 @@ export function checkAgentHostPatch(paths, log) {
 
   try {
     const prepared = prepareAgentHostPatch(paths, log);
-    log?.(`  [OK] Agent Host entry/router/activate target found`);
+    log?.(`  [OK] Agent Host entry/router target found`);
     log?.(`  [OK] ${prepared.networkTargets.length} network chunk(s) found by semantic fingerprints`);
     log?.(`  [OK] ${prepared.websocketTargets} WebSocket chunk(s) can be disabled`);
     log?.(prepared.turnRouteRequired
