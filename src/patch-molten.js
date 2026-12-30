@@ -44,6 +44,7 @@ const TAG = 'molten';
 const HOOK_SOURCE_MARKER = 'CURSOR-BYOK-HOOK-START';
 const ENTRY_RE = /<script[^>]*\btype="module"[^>]*\bsrc="\.\/([^"]+\.js)"/;
 const CSP_CONNECT_RE = /(connect-src[^;"]*)/;
+const CSP_FRAME_RE = /(frame-src[^;"]*)/;
 const CSP_LOCAL = 'http://127.0.0.1:*';
 const CSP_EXTRA = ' http://127.0.0.1:* http://localhost:*';
 const REFRESH_MARKER = '/* BYOK-MOLTEN-REFRESH */';
@@ -342,13 +343,22 @@ export function findMoltenEntryPath(paths, html) {
   return existsSync(entryPath) ? entryPath : null;
 }
 
-/** 在 CSP connect-src 后追加本地 BYOK server 放行 (幂等) */
+/** 在 CSP connect-src 与 frame-src 后追加本地 BYOK server 放行 (幂等) */
 function patchMoltenCsp(html) {
-  const m = html.match(CSP_CONNECT_RE);
-  if (!m) return { html, changed: false, missing: true };
-  if (m[1].includes(CSP_LOCAL)) return { html, changed: false };
-  const next = html.replace(CSP_CONNECT_RE, full => full + CSP_EXTRA);
-  return { html: next, changed: true };
+  const cm = html.match(CSP_CONNECT_RE);
+  if (!cm) return { html, changed: false, missing: true };
+  let next = html;
+  let changed = false;
+  if (!cm[1].includes(CSP_LOCAL)) {
+    next = next.replace(CSP_CONNECT_RE, full => full + CSP_EXTRA);
+    changed = true;
+  }
+  const fm = next.match(CSP_FRAME_RE);
+  if (fm && !fm[1].includes(CSP_LOCAL)) {
+    next = next.replace(CSP_FRAME_RE, full => full + CSP_EXTRA);
+    changed = true;
+  }
+  return { html: next, changed, hasFrameSrc: !!fm };
 }
 
 /**
@@ -513,7 +523,8 @@ export function inspectMoltenPatch(paths, { verifyAnchors = false } = {}) {
     return result;
   }
   const html = readFileSync(paths.moltenRendererIndex, 'utf-8');
-  result.csp = !patchMoltenCsp(html).missing && html.includes(CSP_LOCAL);
+  const cspState = patchMoltenCsp(html);
+  result.csp = !cspState.missing && !cspState.changed;
   const entryPath = findMoltenEntryPath(paths, html);
   if (entryPath) {
     try { result.hook = isMoltenHookCurrent(readFileSync(entryPath, 'utf-8')); } catch {}
@@ -600,16 +611,16 @@ export function patchMolten(paths, log) {
     }
   }
 
-  // 2. index.html CSP connect-src 放行本地 BYOK server (EventSource / fetch)
+  // 2. index.html CSP connect-src & frame-src 放行本地 BYOK server (EventSource / fetch / 设置页 iframe)
   const csp = patchMoltenCsp(indexHtml);
   if (csp.missing) {
     log?.('[molten] WARNING: CSP connect-src not found — hook cannot reach local BYOK server');
   } else if (csp.changed) {
     createBackup(paths.moltenRendererIndex, TAG, log);
     writeFileSync(paths.moltenRendererIndex, csp.html);
-    log?.(`  Molten CSP connect-src allows ${CSP_LOCAL} (BYOK server)`);
+    log?.(`  Molten CSP connect-src${csp.hasFrameSrc ? ' & frame-src' : ''} allows ${CSP_LOCAL} (BYOK server)`);
   } else {
-    log?.('[molten] CSP connect-src already allows local BYOK server');
+    log?.('[molten] CSP connect-src & frame-src already allow local BYOK server');
   }
 
   // 3. 模型目录刷新桥 (startup-shared chunk, AST 定位唯一顶层刷新函数)

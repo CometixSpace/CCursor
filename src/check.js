@@ -137,8 +137,8 @@ export async function check() {
       const m = inspectMoltenPatch(paths, { verifyAnchors: true });
       const entryName = entry.split(/[\\/]/).pop();
       console.log(ok(`Renderer hook (molten): ${m.hook ? 'injected' : 'matchable'} (${entryName})`));
-      if (m.csp) console.log(ok('Molten CSP connect-src: local BYOK server allowed'));
-      else if (/connect-src[^;"]*/.test(html)) console.log(ok('Molten CSP connect-src: directive matchable'));
+      if (m.csp) console.log(ok('Molten CSP connect-src & frame-src: local BYOK server allowed'));
+      else if (/connect-src[^;"]*/.test(html)) console.log(ok('Molten CSP connect-src & frame-src: directive matchable'));
       else {
         console.log(fail('Molten CSP connect-src directive not found'));
         allOk = false;
