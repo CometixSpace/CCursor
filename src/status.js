@@ -12,6 +12,12 @@ import { needsProxy39Patch, isProxy39Patched, getProxy39Target } from './patch-p
 import { inspectAlwaysLocalPatch } from './patch-always-local.js';
 import { getAgentHostBackupTargets, inspectAgentHostPatch } from './patch-agent-host.js';
 import { isInjectCurrent, isInjectPatched } from './patch-inject.js';
+import {
+  hasAuthFetchBypass,
+  hasAuthServiceRefresh,
+  isAuthFetchGuarded,
+  isAuthServiceCaptured,
+} from './auth-fetch-guard.js';
 import { getMoltenBackupTargets, inspectMoltenPatch } from './patch-molten.js';
 
 const ok = s => `\x1b[32m✓ ${s}\x1b[0m`;
@@ -41,6 +47,16 @@ export async function status() {
     console.log(!injected ? fail('Renderer hook not injected (desktop)')
       : isInjectCurrent(wb) ? ok('Renderer hook injected (desktop)')
         : fail('Renderer hook outdated (desktop) — run "ccursor update"'));
+    if (hasAuthFetchBypass(wb)) {
+      console.log(isAuthFetchGuarded(wb)
+        ? ok('Auth fetch guard active (desktop: whitelisted REST → renderer fetch)')
+        : fail('Auth fetch guard missing (desktop: /auth/* bypasses renderer fetch via Shared Process)'));
+    }
+    if (hasAuthServiceRefresh(wb)) {
+      console.log(isAuthServiceCaptured(wb)
+        ? ok('Auth service ref active (desktop: SSE-open membership refresh)')
+        : fail('Auth service ref missing (desktop: startup ECONNREFUSED may delay membership refresh)'));
+    }
   } else {
     console.log(na('workbench.desktop.main.js not found'));
   }
@@ -53,6 +69,16 @@ export async function status() {
     console.log(!injected ? fail('Renderer hook not injected (glass)')
       : isInjectCurrent(gl) ? ok('Renderer hook injected (glass)')
         : fail('Renderer hook outdated (glass) — run "ccursor update"'));
+    if (hasAuthFetchBypass(gl)) {
+      console.log(isAuthFetchGuarded(gl)
+        ? ok('Auth fetch guard active (glass: whitelisted REST → renderer fetch)')
+        : fail('Auth fetch guard missing (glass: /auth/* bypasses renderer fetch via Shared Process)'));
+    }
+    if (hasAuthServiceRefresh(gl)) {
+      console.log(isAuthServiceCaptured(gl)
+        ? ok('Auth service ref active (glass: SSE-open membership refresh)')
+        : fail('Auth service ref missing (glass: startup ECONNREFUSED may delay membership refresh)'));
+    }
   } else {
     console.log(na('workbench.glass.main.js not found (pre-3.8)'));
   }

@@ -11,6 +11,14 @@ import { checkProxy39Patch, needsProxy39Patch } from './patch-proxy-39.js';
 import { isInjectCurrent, isInjectPatched } from './patch-inject.js';
 import { findMoltenEntryPath, inspectMoltenPatch } from './patch-molten.js';
 import { hasAgentHostTopology, isAgentHostTopologyGuarded, locateTopologyRhs } from './agent-host-topology.js';
+import {
+  hasAuthFetchBypass,
+  hasAuthServiceRefresh,
+  isAuthFetchGuarded,
+  isAuthServiceCaptured,
+  locateAuthFetchMethod,
+  locateAuthServiceCapture,
+} from './auth-fetch-guard.js';
 
 const ok = s => `\x1b[32m✓ ${s}\x1b[0m`;
 const fail = s => `\x1b[31m✗ ${s}\x1b[0m`;
@@ -51,6 +59,40 @@ export async function check() {
       }
       catch (error) {
         console.log(fail(`Agent host topology (${label}): ${error.message}`));
+        allOk = false;
+      }
+    }
+    // Auth REST 通道守卫 (3.36.19+): fetchAuthEndpoint 改走 requestService IPC, 干跑定位方法定义
+    if (!hasAuthFetchBypass(wb)) {
+      console.log(info(`Auth fetch guard (${label}): not present (pre-3.36.19, OK)`));
+    }
+    else if (isAuthFetchGuarded(wb)) {
+      console.log(ok(`Auth fetch guard (${label}): guarded`));
+    }
+    else {
+      try {
+        const target = locateAuthFetchMethod(wb, label);
+        console.log(ok(`Auth fetch guard (${label}): matchable (fetchAuthEndpoint(${target.urlParam}, ${target.initParam}))`));
+      }
+      catch (error) {
+        console.log(fail(`Auth fetch guard (${label}): ${error.message}`));
+        allOk = false;
+      }
+    }
+    // CursorAuthenticationService 引用捕获 (SSE open 立即触发 refreshMembership)
+    if (!hasAuthServiceRefresh(wb)) {
+      console.log(info(`Auth service ref (${label}): not present`));
+    }
+    else if (isAuthServiceCaptured(wb)) {
+      console.log(ok(`Auth service ref (${label}): captured`));
+    }
+    else {
+      try {
+        locateAuthServiceCapture(wb, label);
+        console.log(ok(`Auth service ref (${label}): matchable (this.refreshMembership=)`));
+      }
+      catch (error) {
+        console.log(fail(`Auth service ref (${label}): ${error.message}`));
         allOk = false;
       }
     }
