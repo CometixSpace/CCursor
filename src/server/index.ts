@@ -12,6 +12,7 @@ import { ensureProvidersFile } from './config/providersStore'
 import { ensureRoutesFile, loadRoutes, requestByokMode } from './config/routesStore'
 import { closeAgentDatabase, initDatabase } from './database/sqlite'
 import { enterWindowContext, logger, setLogBroadcast, setLogPush, setLogSubscriberCheck } from './logger'
+import { registerPanelRoutes } from './panel-routes'
 import { initRuntimeConfig } from './runtime-config'
 import routes from './services'
 
@@ -194,7 +195,20 @@ export function pushRoutesUpdate(redirect: string[]): void {
   logger.info({ connections: sent, restPaths: restPaths.length, rpcRules: rpcRules.length }, '[SRV] routes update pushed')
 }
 
-export interface StartServerOptions extends RuntimeConfigInit {}
+export function pushPanelStateUpdate(): void {
+  for (const reply of refreshEventStreams) {
+    try {
+      reply.raw.write(`event: panel-state\ndata: {}\n\n`)
+    }
+    catch {
+      refreshEventStreams.delete(reply)
+    }
+  }
+}
+
+export interface StartServerOptions extends RuntimeConfigInit {
+  extensionPath?: string
+}
 
 export async function startServer(opts: StartServerOptions): Promise<{ host: string, port: number }> {
   if (app) {
@@ -342,6 +356,7 @@ export async function startServer(opts: StartServerOptions): Promise<{ host: str
     if (changed) {
       pushRoutesUpdate(next.redirect)
       bumpRefreshSignalForModeChange()
+      pushPanelStateUpdate()
     }
     logger.info({ byokMode: next.byokMode, changed, source }, '[SRV] BYOK mode request via REST')
     return { byokMode: next.byokMode, changed }
@@ -355,6 +370,16 @@ export async function startServer(opts: StartServerOptions): Promise<{ host: str
     return applyRestByokRequest(body.byokMode, `rest:${typeof body.source === 'string' ? body.source : 'mode'}`)
   })
   server.post('/byok/toggle', async () => applyRestByokRequest('toggle', 'rest:toggle'))
+
+  // Embedded Settings Panel (Agent Window 同源配置页 + 安全鉴权 API)
+  registerPanelRoutes(server, {
+    host,
+    port,
+    extensionPath: opts.extensionPath,
+    applyByokMode: (mode, source) => applyRestByokRequest(mode, source),
+    bumpRefreshSignal,
+    pushPanelStateUpdate,
+  })
 
   // Fake auth endpoints
   server.get('/health', async () => ({ ok: true, mode: 'byok' }))

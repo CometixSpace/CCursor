@@ -32,12 +32,9 @@ import {
   rowsToHeaders,
   uid,
 } from './canonical'
+import { createPanelTransport } from './transport'
 import { HEADER_PRESETS, PROVIDER_META } from './types'
 import { validateProvider } from './validation'
-
-declare function acquireVsCodeApi(): { postMessage: (msg: any) => void, getState: () => any, setState: (s: any) => void }
-
-const vscode = acquireVsCodeApi()
 
 let acTimer: ReturnType<typeof setTimeout> | null = null
 const confirmTimers: Record<string, ReturnType<typeof setTimeout>> = {}
@@ -51,7 +48,94 @@ function defaultThinkingLevelForType(pType: ProviderType): ThinkingLevel {
 }
 
 export function initApp(Alpine: AlpineType) {
+  const handleMessage = (msg: any) => {
+    const s = Alpine.store('app') as any
+    if (!s)
+      return
+
+    if (msg?.type === 'state') {
+      s.state = msg.state
+      if (!s.webToolsOpen && msg.state?.webTools)
+        s.webTools = clone(msg.state.webTools)
+      for (const pid of Object.keys(s.drafts)) {
+        const base = (s.state?.providers || []).find((p: ProviderDraft) => p.id === pid)
+        if (base && providersEqual(base, s.drafts[pid])) {
+          delete s.drafts[pid]
+          delete s.headerRows[pid]
+          delete s.submitted[pid]
+        }
+      }
+    }
+    else if (msg?.type === 'saveProvidersResult') {
+      if (msg.state) {
+        s.state = msg.state
+        if (!s.webToolsOpen && msg.state?.webTools)
+          s.webTools = clone(msg.state.webTools)
+      }
+      const requestId = msg.requestId as string
+      const pending = requestId ? s.saveSnapshots[requestId] : null
+      const targetIds: string[] = pending?.targetIds || msg.targetIds || []
+      for (const pid of targetIds)
+        delete s.savingProviders[pid]
+      if (!msg.ok) {
+        s.toast(`Save failed: ${msg.error || 'unknown error'}`, 'error', 6000)
+      }
+      else {
+        for (const pid of targetIds) {
+          const sent = pending?.snapshots?.[pid]
+          const current = s.drafts[pid]
+          const base = (s.state?.providers || []).find((p: ProviderDraft) => p.id === pid)
+          const clean = (sent && current && providersEqual(current, sent))
+            || (sent && !current && base && providersEqual(base, sent))
+            || (!sent && base && current && providersEqual(base, current))
+          if (clean) {
+            delete s.drafts[pid]
+            delete s.headerRows[pid]
+            delete s.submitted[pid]
+            delete s.touched[pid]
+          }
+        }
+        s.toast('Provider saved', 'info', 2500)
+      }
+      if (requestId)
+        delete s.saveSnapshots[requestId]
+    }
+    else if (msg?.type === 'remoteModelsResult') {
+      const pid = msg.pid as string
+      if (msg.error) {
+        s.remoteModels = {
+          ...s.remoteModels,
+          [pid]: { loading: false, error: msg.error, query: '', selected: {} },
+        }
+      }
+      else {
+        const models: RemoteModelItem[] = msg.models || []
+        s.remoteModels = {
+          ...s.remoteModels,
+          [pid]: { loading: false, models, query: '', selected: {} },
+        }
+        if (models.length === 0)
+          s.toast('Remote endpoint returned 0 models', 'warn', 3500)
+      }
+    }
+    else if (msg?.type === 'catalogResults') {
+      if (!s.ac || msg.requestId !== s.ac.reqId)
+        return
+      s.ac.loading = false
+      s.ac.results = msg.results || []
+      s.ac.selected = 0
+    }
+    else if (msg?.type === 'toast') {
+      s.toast(msg.text, msg.level || 'info', msg.duration ?? 4000)
+    }
+  }
+
+  const transport = createPanelTransport(handleMessage)
+
   const store: any = {
+    // ── 运行模式 (Editor 侧边栏 vs Agent Window 设置页) ──
+    isEmbedded: transport.isEmbedded,
+
     // ── Extension host 推送状态 ──
     state: null as any,
 
@@ -942,7 +1026,7 @@ export function initApp(Alpine: AlpineType) {
       acTimer = setTimeout(() => {
         const reqId = ++this.acReqId
         this.ac = { pid, mid, loading: true, results: [], selected: 0, reqId }
-        vscode.postMessage({ type: 'searchCatalog', query: q.length >= 2 ? q : '', providerType, requestId: reqId })
+        this.post('searchCatalog', { query: q.length >= 2 ? q : '', providerType, requestId: reqId })
       }, 120)
     },
 
@@ -955,7 +1039,7 @@ export function initApp(Alpine: AlpineType) {
       const providerType = this.getDraft(pid).type
       const reqId = ++this.acReqId
       this.ac = { pid, mid, loading: true, results: [], selected: 0, reqId }
-      vscode.postMessage({ type: 'searchCatalog', query: q, providerType, requestId: reqId })
+      this.post('searchCatalog', { query: q, providerType, requestId: reqId })
       inputEl?.focus()
     },
 
@@ -1235,7 +1319,7 @@ export function initApp(Alpine: AlpineType) {
 
     // ── 通信 ──
     post(type: string, payload?: any) {
-      vscode.postMessage({ type, ...payload })
+      transport.post(type, payload)
     },
   }
 
@@ -1254,87 +1338,5 @@ export function initApp(Alpine: AlpineType) {
     }
   })
 
-  // ── 消息接收 ──
-  window.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev.data
-    const s = Alpine.store('app') as any
-
-    if (msg?.type === 'state') {
-      s.state = msg.state
-      if (!s.webToolsOpen && msg.state?.webTools)
-        s.webTools = clone(msg.state.webTools)
-      for (const pid of Object.keys(s.drafts)) {
-        const base = (s.state?.providers || []).find((p: ProviderDraft) => p.id === pid)
-        if (base && providersEqual(base, s.drafts[pid])) {
-          delete s.drafts[pid]
-          delete s.headerRows[pid]
-          delete s.submitted[pid]
-        }
-      }
-    }
-    else if (msg?.type === 'saveProvidersResult') {
-      if (msg.state) {
-        s.state = msg.state
-        if (!s.webToolsOpen && msg.state?.webTools)
-          s.webTools = clone(msg.state.webTools)
-      }
-      const requestId = msg.requestId as string
-      const pending = requestId ? s.saveSnapshots[requestId] : null
-      const targetIds: string[] = pending?.targetIds || msg.targetIds || []
-      for (const pid of targetIds)
-        delete s.savingProviders[pid]
-      if (!msg.ok) {
-        s.toast(`Save failed: ${msg.error || 'unknown error'}`, 'error', 6000)
-      }
-      else {
-        for (const pid of targetIds) {
-          const sent = pending?.snapshots?.[pid]
-          const current = s.drafts[pid]
-          const base = (s.state?.providers || []).find((p: ProviderDraft) => p.id === pid)
-          const clean = (sent && current && providersEqual(current, sent))
-            || (sent && !current && base && providersEqual(base, sent))
-            || (!sent && base && current && providersEqual(base, current))
-          if (clean) {
-            delete s.drafts[pid]
-            delete s.headerRows[pid]
-            delete s.submitted[pid]
-            delete s.touched[pid]
-          }
-        }
-        s.toast('Provider saved', 'info', 2500)
-      }
-      if (requestId)
-        delete s.saveSnapshots[requestId]
-    }
-    else if (msg?.type === 'remoteModelsResult') {
-      const pid = msg.pid as string
-      if (msg.error) {
-        s.remoteModels = {
-          ...s.remoteModels,
-          [pid]: { loading: false, error: msg.error, query: '', selected: {} },
-        }
-      }
-      else {
-        const models: RemoteModelItem[] = msg.models || []
-        s.remoteModels = {
-          ...s.remoteModels,
-          [pid]: { loading: false, models, query: '', selected: {} },
-        }
-        if (models.length === 0)
-          s.toast('Remote endpoint returned 0 models', 'warn', 3500)
-      }
-    }
-    else if (msg?.type === 'catalogResults') {
-      if (!s.ac || msg.requestId !== s.ac.reqId)
-        return
-      s.ac.loading = false
-      s.ac.results = msg.results || []
-      s.ac.selected = 0
-    }
-    else if (msg?.type === 'toast') {
-      s.toast(msg.text, msg.level || 'info', msg.duration ?? 4000)
-    }
-  })
-
-  vscode.postMessage({ type: 'ready' })
+  transport.post('ready')
 }

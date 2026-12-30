@@ -59,6 +59,87 @@ export const styles = /* css */ `
     gap: 10px;
   }
 
+  /* Agent Window 设置页嵌入态 — 贴合 Molten / Glass 右侧宽幅设置面板 (由外层原生容器唯一滚动) */
+  html:has(body.embed-settings),
+  body.embed-settings {
+    overflow: hidden;
+  }
+  body.embed-settings {
+    padding: 24px clamp(16px, 4vw, 32px) 48px;
+    background: var(--vscode-sideBar-background, transparent);
+    color-scheme: light dark;
+  }
+  body.embed-settings .actions-bar.sticky-actions {
+    position: static;
+  }
+  body.embed-settings .modal-backdrop {
+    top: var(--byok-vp-top, 0px);
+    bottom: auto;
+    height: var(--byok-vp-height, 100vh);
+  }
+  body.embed-settings .modal-dialog {
+    max-height: calc(var(--byok-vp-height, 86vh) - 32px);
+  }
+  body.embed-settings .toast-container {
+    top: calc(var(--byok-vp-top, 0px) + var(--byok-vp-height, 100vh) - 14px);
+    bottom: auto;
+    transform: translateY(-100%);
+  }
+  @media (prefers-color-scheme: dark) {
+    body.embed-settings {
+      --vscode-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --vscode-foreground: #e5e5e5;
+      --vscode-sideBar-background: #181818;
+      --vscode-editor-background: #1f1f1f;
+      --vscode-editorWidget-background: #242424;
+      --vscode-input-background: #191919;
+      --vscode-input-foreground: #e5e5e5;
+      --vscode-descriptionForeground: #9a9a9a;
+      --vscode-button-background: #d97757;
+      --vscode-button-hoverBackground: #e28668;
+      --vscode-button-foreground: #ffffff;
+    }
+  }
+  @media (prefers-color-scheme: light) {
+    body.embed-settings {
+      --vscode-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --vscode-foreground: #1f1f1f;
+      --vscode-sideBar-background: #fafafa;
+      --vscode-editor-background: #ffffff;
+      --vscode-editorWidget-background: #ffffff;
+      --vscode-input-background: #ffffff;
+      --vscode-input-foreground: #1f1f1f;
+      --vscode-descriptionForeground: #666666;
+      --vscode-button-background: #c86446;
+      --vscode-button-hoverBackground: #b75639;
+      --vscode-button-foreground: #ffffff;
+    }
+  }
+  body.embed-settings .panel-root {
+    max-width: 720px;
+    width: 100%;
+    margin: 0 auto;
+    gap: 14px;
+  }
+  .embed-header {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-bottom: 4px;
+  }
+  .embed-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--vscode-foreground);
+  }
+  .embed-desc {
+    margin: 0;
+    font-size: 12px;
+    color: var(--ui-muted);
+  }
+
   .icon {
     display: inline-block;
     flex-shrink: 0;

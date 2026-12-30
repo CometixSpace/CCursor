@@ -13,7 +13,7 @@ export function Server() {
       <button
         type="button"
         class="btn-sm secondary"
-        x-show="$store.app.state?.server === 'local' || $store.app.state?.server === 'offline'"
+        x-show="!$store.app.isEmbedded && ($store.app.state?.server === 'local' || $store.app.state?.server === 'offline')"
         x-text="$store.app.state?.server === 'local' ? 'Stop' : 'Start'"
         x-bind:disabled="$store.app.state?.serverIssue === 'port_occupied'"
         x-bind:title="$store.app.state?.serverIssue === 'port_occupied' ? 'Port is occupied by another process' : ''"

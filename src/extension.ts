@@ -2,7 +2,7 @@ import type { ByokMode } from './server/data/defaults'
 import { createWriteStream, existsSync, mkdirSync } from 'node:fs'
 import * as http from 'node:http'
 import * as vscode from 'vscode'
-import { bumpRefreshSignal, bumpRefreshSignalForModeChange, pushRoutesUpdate, startServer, stopServer } from './server'
+import { bumpRefreshSignal, bumpRefreshSignalForModeChange, pushPanelStateUpdate, pushRoutesUpdate, startServer, stopServer } from './server'
 import { getServerConfig } from './server/config'
 import { getLogsDir, getProvidersFilePath, getSessionLogFilePath } from './server/config/paths'
 import { ensureProvidersFile, onProvidersChange, startProvidersWatcher, stopProvidersWatcher } from './server/config/providersStore'
@@ -18,6 +18,7 @@ import { startUpdateCheck, stopUpdateCheck } from './update-check'
 
 let outputChannel: vscode.LogOutputChannel
 let statusBarItem: vscode.StatusBarItem
+let extensionRootPath = ''
 
 // 窗口标识 — 从 VSCODE_PROCESS_TITLE 的 [N-M] 提取, 提前声明供 initLogFilePath 读取
 let myWindowId: number | null = null
@@ -510,6 +511,7 @@ async function doStartServer() {
     const { host, port } = await startServer({
       host: cfg.host,
       port: cfg.port,
+      extensionPath: extensionRootPath || undefined,
     })
     log('info', `[SRV] listening at http://${host}:${port}`)
     stopHeartbeat()
@@ -547,6 +549,7 @@ async function doStartServer() {
 // ── 激活 ──
 
 export async function activate(context: vscode.ExtensionContext) {
+  extensionRootPath = context.extensionPath
   outputChannel = vscode.window.createOutputChannel('Cursor++', { log: true })
   initLogger((level, msg) => writeToChannel({ level, msg }))
   setupSupermarkdownNativeTip()
@@ -612,16 +615,19 @@ export async function activate(context: vscode.ExtensionContext) {
     const routes = loadRoutes()
     pushRoutesUpdate(routes.redirect)
     bumpRefreshSignalForModeChange()
+    pushPanelStateUpdate()
     promptRemoteReloadIfNeeded(routes.byokMode)
   })
   const disposeProvidersWatch = onProvidersChange(async () => {
     resetProviderInstanceCache() // 清除缓存的 SDK client, 下次请求用新 baseUrl/apiKey
     await refreshState()
     bumpRefreshSignal()
+    pushPanelStateUpdate()
   })
   // Web Tools 设置面板随之刷新; server 进程的缓存已由 reloadWebToolsFromDisk 更新
   const disposeWebToolsWatch = onWebToolsChange(async () => {
     await refreshState()
+    pushPanelStateUpdate()
   })
   context.subscriptions.push({ dispose: disposeRoutesWatch }, { dispose: disposeProvidersWatch }, { dispose: disposeWebToolsWatch })
 
