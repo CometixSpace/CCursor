@@ -1,4 +1,5 @@
-import type { HeaderRow, ProviderDraft } from './types'
+import type { HeaderRow, ModelDraft, ProviderDraft } from './types'
+import { normalizeAliases } from '../../server/handlers/models/modelId'
 
 const RE_TOKEN_SHORTHAND = /^(-?\d+(?:\.\d+)?)\s*([km])?$/i
 const RE_SEPARATORS = /[,\s_]+/g
@@ -7,8 +8,43 @@ export function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+export function modelKey(m: Partial<ModelDraft> | undefined | null): string {
+  return (m?._rowKey || m?.id || '') as string
+}
+
 export function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v))
+}
+
+/** 剥离前端临时字段 (`_rowKey` / `_autoId` / `_savedId`) 并规范化 `aliases` */
+export function stripModelUiFields(model: Partial<ModelDraft>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(model)) {
+    if (key.startsWith('_') || val === undefined)
+      continue
+    out[key] = val
+  }
+  const primaryId = typeof out.id === 'string' ? out.id.trim() : ''
+  out.id = primaryId
+  const aliases = normalizeAliases(out.aliases, primaryId)
+  if (aliases)
+    out.aliases = aliases
+  else
+    delete out.aliases
+  return out
+}
+
+export function stripProviderUiFields(provider: Partial<ProviderDraft>): Record<string, unknown> {
+  // 先深拷贝脱壳 Alpine 响应式 Proxy，避免 VS Code Webview postMessage 触发 DataCloneError
+  const plain = clone(provider)
+  const out: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(plain)) {
+    if (key.startsWith('_') || val === undefined)
+      continue
+    out[key] = val
+  }
+  out.models = Array.isArray(plain.models) ? plain.models.map(m => stripModelUiFields(m)) : []
+  return out
 }
 
 function sortedRecord(value: Record<string, unknown>): Record<string, unknown> {
@@ -41,7 +77,7 @@ export function canonicalProvider(provider: Partial<ProviderDraft> | undefined):
     type: provider.type,
     baseUrl: provider.baseUrl ?? '',
     auth: canonicalValue(provider.auth ?? { kind: 'apiKey', value: '' }),
-    models: canonicalValue(Array.isArray(provider.models) ? provider.models : []),
+    models: canonicalValue(Array.isArray(provider.models) ? provider.models.map(m => stripModelUiFields(m)) : []),
     ...(provider.proxyUrl ? { proxyUrl: provider.proxyUrl } : {}),
     ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
   }

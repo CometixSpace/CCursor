@@ -50,10 +50,10 @@ export function ModelCard() {
   return (
     <div
       class="model-item"
-      x-bind:class="{ 'is-disabled': m.defaultOn !== true, 'has-error': $store.app.modelHasVisibleError(p.id, m.id), 'open': $store.app.modelExpanded[p.id]?.[m.id] }"
+      x-bind:class="{ 'is-disabled': m.defaultOn !== true, 'has-error': $store.app.modelHasVisibleError(p.id, m._rowKey || m.id), 'open': $store.app.modelExpanded[p.id]?.[m._rowKey || m.id] }"
     >
-      <div class="model-head" x-on:click="$store.app.toggleModelExpand(p.id, m.id)">
-        <span class="disclosure-caret" x-bind:class="{ 'open': $store.app.modelExpanded[p.id]?.[m.id] }">
+      <div class="model-head" x-on:click="$store.app.toggleModelExpand(p.id, m._rowKey || m.id)">
+        <span class="disclosure-caret" x-bind:class="{ 'open': $store.app.modelExpanded[p.id]?.[m._rowKey || m.id] }">
           <IconChevron size={11} />
         </span>
         <span class="model-title" x-text="m.displayName || m.apiModel || '(unnamed model)'"></span>
@@ -62,7 +62,7 @@ export function ModelCard() {
             type="button"
             class="icon-btn xs"
             title="Duplicate model"
-            x-on:click="$store.app.duplicateModel(p.id, m.id)"
+            x-on:click="$store.app.duplicateModel(p.id, m._rowKey || m.id)"
           >
             <IconCopy size={11} />
           </button>
@@ -71,7 +71,7 @@ export function ModelCard() {
             class="icon-btn xs"
             title="Move up"
             x-show="mIdx > 0"
-            x-on:click="$store.app.moveModel(p.id, m.id, -1)"
+            x-on:click="$store.app.moveModel(p.id, m._rowKey || m.id, -1)"
           >
             <IconArrowUp size={11} />
           </button>
@@ -80,7 +80,7 @@ export function ModelCard() {
             class="icon-btn xs"
             title="Move down"
             x-show="mIdx < ($store.app.getDraft(p.id).models || []).length - 1"
-            x-on:click="$store.app.moveModel(p.id, m.id, 1)"
+            x-on:click="$store.app.moveModel(p.id, m._rowKey || m.id, 1)"
           >
             <IconArrowDown size={11} />
           </button>
@@ -88,7 +88,7 @@ export function ModelCard() {
         <span
           class="err-dot"
           title="Model has validation errors"
-          x-show="$store.app.modelHasVisibleError(p.id, m.id)"
+          x-show="$store.app.modelHasVisibleError(p.id, m._rowKey || m.id)"
         >
         </span>
         <span
@@ -105,14 +105,14 @@ export function ModelCard() {
           <input
             type="checkbox"
             x-bind:checked="m.defaultOn === true"
-            x-on:change="$store.app.updateModelField(p.id, m.id, 'defaultOn', $event.target.checked)"
+            x-on:change="$store.app.updateModelField(p.id, m._rowKey || m.id, 'defaultOn', $event.target.checked)"
           />
           <span class="model-switch-track"></span>
           <span class="model-switch-knob"></span>
         </label>
       </div>
 
-      <div class="model-body" x-show="$store.app.modelExpanded[p.id]?.[m.id]" x-cloak>
+      <div class="model-body" x-show="$store.app.modelExpanded[p.id]?.[m._rowKey || m.id]" x-cloak>
         {/* API Model + Catalog Autocomplete */}
         <div class="field autocomplete" {...{ 'x-on:click.outside': '$store.app.acClose()' }}>
           <label class="field-label">
@@ -125,31 +125,31 @@ export function ModelCard() {
               type="text"
               class="mono-input"
               x-ref="acInput"
-              x-bind:data-field-key="'m:' + p.id + ':' + m.id + ':apiModel'"
+              x-bind:data-field-key="'m:' + p.id + ':' + (m._rowKey || m.id) + ':apiModel'"
               x-effect="if(document.activeElement !== $el) $el.value = m.apiModel || ''"
-              x-on:input="$store.app.updateModelField(p.id, m.id, 'apiModel', $event.target.value); $store.app.searchCatalog(p.id, m.id, $event.target.value)"
-              x-on:blur="$store.app.touch(p.id, 'm:' + m.id + ':apiModel')"
+              x-on:input="$store.app.updateModelField(p.id, m._rowKey || m.id, 'apiModel', $event.target.value); $store.app.searchCatalog(p.id, m._rowKey || m.id, $event.target.value)"
+              x-on:blur="$store.app.touch(p.id, 'm:' + (m._rowKey || m.id) + ':apiModel')"
               {...{ 'x-on:keydown.arrow-down.prevent': '$store.app.acNavigate(1)' }}
               {...{ 'x-on:keydown.arrow-up.prevent': '$store.app.acNavigate(-1)' }}
-              {...{ 'x-on:keydown.enter.prevent': '$store.app.acSelect(p.id, m.id)' }}
+              {...{ 'x-on:keydown.enter.prevent': '$store.app.acSelect(p.id, m._rowKey || m.id)' }}
               {...{ 'x-on:keydown.escape.prevent': '$store.app.acClose()' }}
               placeholder="e.g. claude-sonnet-4-5"
               autocomplete="off"
-              x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m.id, 'apiModel') }"
+              x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m._rowKey || m.id, 'apiModel') }"
             />
             <button
               class="ac-toggle"
               type="button"
               title="Browse model catalog"
               tabindex={-1}
-              {...{ 'x-on:mousedown.prevent': '$store.app.toggleCatalog(p.id, m.id, $refs.acInput)' }}
+              {...{ 'x-on:mousedown.prevent': '$store.app.toggleCatalog(p.id, m._rowKey || m.id, $refs.acInput)' }}
             >
-              <span class="ac-toggle-caret" x-bind:class="{ 'open': $store.app.ac?.pid === p.id && $store.app.ac?.mid === m.id }">
+              <span class="ac-toggle-caret" x-bind:class="{ 'open': $store.app.ac?.pid === p.id && $store.app.ac?.mid === (m._rowKey || m.id) }">
                 <IconChevron size={11} />
               </span>
             </button>
           </div>
-          <div class="err" x-show="!!$store.app.modelError(p.id, m.id, 'apiModel')" x-text="$store.app.modelError(p.id, m.id, 'apiModel')"></div>
+          <div class="err" x-show="!!$store.app.modelError(p.id, m._rowKey || m.id, 'apiModel')" x-text="$store.app.modelError(p.id, m._rowKey || m.id, 'apiModel')"></div>
           <Autocomplete />
         </div>
 
@@ -161,14 +161,14 @@ export function ModelCard() {
           </label>
           <input
             type="text"
-            x-bind:data-field-key="'m:' + p.id + ':' + m.id + ':displayName'"
+            x-bind:data-field-key="'m:' + p.id + ':' + (m._rowKey || m.id) + ':displayName'"
             x-effect="if(document.activeElement !== $el) $el.value = m.displayName || ''"
-            x-on:input="$store.app.updateModelField(p.id, m.id, 'displayName', $event.target.value)"
-            x-on:blur="$store.app.touch(p.id, 'm:' + m.id + ':displayName')"
+            x-on:input="$store.app.updateModelField(p.id, m._rowKey || m.id, 'displayName', $event.target.value)"
+            x-on:blur="$store.app.touch(p.id, 'm:' + (m._rowKey || m.id) + ':displayName')"
             placeholder="Shown in Cursor model picker"
-            x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m.id, 'displayName') }"
+            x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m._rowKey || m.id, 'displayName') }"
           />
-          <div class="err" x-show="!!$store.app.modelError(p.id, m.id, 'displayName')" x-text="$store.app.modelError(p.id, m.id, 'displayName')"></div>
+          <div class="err" x-show="!!$store.app.modelError(p.id, m._rowKey || m.id, 'displayName')" x-text="$store.app.modelError(p.id, m._rowKey || m.id, 'displayName')"></div>
         </div>
 
         {/* Capabilities Pill Toggles — 窄栏自由折行，触感清晰 */}
@@ -176,23 +176,23 @@ export function ModelCard() {
           <label class="field-label">Capabilities</label>
           <div class="cap-pills">
             <label class="cap-pill" title="Enable Agent / tool calling">
-              <input type="checkbox" x-bind:checked="m.supportsAgent !== false" x-on:change="$store.app.updateModelField(p.id, m.id, 'supportsAgent', $event.target.checked)" />
+              <input type="checkbox" x-bind:checked="m.supportsAgent !== false" x-on:change="$store.app.updateModelField(p.id, m._rowKey || m.id, 'supportsAgent', $event.target.checked)" />
               <span>Agent</span>
             </label>
             <label class="cap-pill" title="Enable image attachment support">
-              <input type="checkbox" x-bind:checked="m.supportsImages !== false" x-on:change="$store.app.updateModelField(p.id, m.id, 'supportsImages', $event.target.checked)" />
+              <input type="checkbox" x-bind:checked="m.supportsImages !== false" x-on:change="$store.app.updateModelField(p.id, m._rowKey || m.id, 'supportsImages', $event.target.checked)" />
               <span>Images</span>
             </label>
             <label class="cap-pill" title="Enable Cmd+K inline edit">
-              <input type="checkbox" x-bind:checked="m.supportsCmdK !== false" x-on:change="$store.app.updateModelField(p.id, m.id, 'supportsCmdK', $event.target.checked)" />
+              <input type="checkbox" x-bind:checked="m.supportsCmdK !== false" x-on:change="$store.app.updateModelField(p.id, m._rowKey || m.id, 'supportsCmdK', $event.target.checked)" />
               <span>Cmd+K</span>
             </label>
             <label class="cap-pill" title="Fast mode (OpenAI priority tier / Anthropic fast-mode beta)">
-              <input type="checkbox" x-bind:checked="m.fastMode === true" x-on:change="$store.app.updateModelField(p.id, m.id, 'fastMode', $event.target.checked || undefined)" />
+              <input type="checkbox" x-bind:checked="m.fastMode === true" x-on:change="$store.app.updateModelField(p.id, m._rowKey || m.id, 'fastMode', $event.target.checked || undefined)" />
               <span>Fast</span>
             </label>
             <label class="cap-pill accent" title="Enable extended reasoning / thinking">
-              <input type="checkbox" x-bind:checked="m.thinking === true" x-on:change="$store.app.updateModelField(p.id, m.id, 'thinking', $event.target.checked)" />
+              <input type="checkbox" x-bind:checked="m.thinking === true" x-on:change="$store.app.updateModelField(p.id, m._rowKey || m.id, 'thinking', $event.target.checked)" />
               <span>Thinking</span>
             </label>
           </div>
@@ -209,7 +209,7 @@ export function ModelCard() {
                     type="button"
                     class="seg-tab"
                     x-bind:class="{ 'active': !!m.thinkingLevel }"
-                    x-on:click="$store.app.setThinkingMode(p.id, m.id, 'level')"
+                    x-on:click="$store.app.setThinkingMode(p.id, m._rowKey || m.id, 'level')"
                     title="Adaptive effort level (Claude 4.5+)"
                   >
                     Level
@@ -218,7 +218,7 @@ export function ModelCard() {
                     type="button"
                     class="seg-tab"
                     x-bind:class="{ 'active': !m.thinkingLevel }"
-                    x-on:click="$store.app.setThinkingMode(p.id, m.id, 'budget')"
+                    x-on:click="$store.app.setThinkingMode(p.id, m._rowKey || m.id, 'budget')"
                     title="Fixed thinking budget_tokens (Claude 4.x)"
                   >
                     Budget
@@ -228,7 +228,7 @@ export function ModelCard() {
                   <CustomSelect
                     compact
                     valueExpr="m.thinkingLevel || 'high'"
-                    changeExpr="$store.app.updateModelField(p.id, m.id, 'thinkingLevel', $value || undefined)"
+                    changeExpr="$store.app.updateModelField(p.id, m._rowKey || m.id, 'thinkingLevel', $value || undefined)"
                     options={THINKING_LEVELS_ANTHROPIC}
                     title="Anthropic effort level"
                   />
@@ -239,13 +239,13 @@ export function ModelCard() {
                       type="text"
                       inputmode="text"
                       class="mono-input"
-                      x-bind:data-field-key="'m:' + p.id + ':' + m.id + ':thinkingBudgetTokens'"
+                      x-bind:data-field-key="'m:' + p.id + ':' + (m._rowKey || m.id) + ':thinkingBudgetTokens'"
                       x-effect="if(document.activeElement !== $el) $el.value = m.thinkingBudgetTokens ?? ''"
-                      x-on:input="$store.app.updateModelToken(p.id, m.id, 'thinkingBudgetTokens', $event.target.value)"
-                      x-on:blur="$store.app.normalizeTokenInputEl(p.id, m.id, 'thinkingBudgetTokens', $el)"
-                      {...{ 'x-on:keydown.enter.prevent': '$store.app.normalizeTokenInputEl(p.id, m.id, \'thinkingBudgetTokens\', $el)' }}
+                      x-on:input="$store.app.updateModelToken(p.id, m._rowKey || m.id, 'thinkingBudgetTokens', $event.target.value)"
+                      x-on:blur="$store.app.normalizeTokenInputEl(p.id, m._rowKey || m.id, 'thinkingBudgetTokens', $el)"
+                      {...{ 'x-on:keydown.enter.prevent': '$store.app.normalizeTokenInputEl(p.id, m._rowKey || m.id, \'thinkingBudgetTokens\', $el)' }}
                       placeholder="≥ 1024 (e.g. 10k)"
-                      x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m.id, 'thinkingBudgetTokens') }"
+                      x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m._rowKey || m.id, 'thinkingBudgetTokens') }"
                     />
                     <span
                       class="token-badge"
@@ -256,7 +256,7 @@ export function ModelCard() {
                   </div>
                 </div>
               </div>
-              <div class="err" x-show="!!$store.app.modelError(p.id, m.id, 'thinkingBudgetTokens')" x-text="$store.app.modelError(p.id, m.id, 'thinkingBudgetTokens')"></div>
+              <div class="err" x-show="!!$store.app.modelError(p.id, m._rowKey || m.id, 'thinkingBudgetTokens')" x-text="$store.app.modelError(p.id, m._rowKey || m.id, 'thinkingBudgetTokens')"></div>
             </div>
           </template>
 
@@ -268,7 +268,7 @@ export function ModelCard() {
                 <CustomSelect
                   compact
                   valueExpr="m.thinkingLevel || 'medium'"
-                  changeExpr="$store.app.updateModelField(p.id, m.id, 'thinkingLevel', $value)"
+                  changeExpr="$store.app.updateModelField(p.id, m._rowKey || m.id, 'thinkingLevel', $value)"
                   options={THINKING_LEVELS_OPENAI}
                   title="OpenAI reasoning_effort"
                 />
@@ -285,7 +285,7 @@ export function ModelCard() {
                     type="button"
                     class="seg-tab"
                     x-bind:class="{ 'active': !!m.thinkingLevel }"
-                    x-on:click="$store.app.setThinkingMode(p.id, m.id, 'level')"
+                    x-on:click="$store.app.setThinkingMode(p.id, m._rowKey || m.id, 'level')"
                     title="Gemini thinkingLevel (2.5+)"
                   >
                     Level
@@ -294,7 +294,7 @@ export function ModelCard() {
                     type="button"
                     class="seg-tab"
                     x-bind:class="{ 'active': !m.thinkingLevel }"
-                    x-on:click="$store.app.setThinkingMode(p.id, m.id, 'budget')"
+                    x-on:click="$store.app.setThinkingMode(p.id, m._rowKey || m.id, 'budget')"
                     title="Gemini thinkingBudget (-1 auto, 0 off, or tokens)"
                   >
                     Budget
@@ -304,7 +304,7 @@ export function ModelCard() {
                   <CustomSelect
                     compact
                     valueExpr="m.thinkingLevel || 'medium'"
-                    changeExpr="$store.app.updateModelField(p.id, m.id, 'thinkingLevel', $value || undefined)"
+                    changeExpr="$store.app.updateModelField(p.id, m._rowKey || m.id, 'thinkingLevel', $value || undefined)"
                     options={THINKING_LEVELS_GEMINI}
                     title="Gemini thinkingLevel"
                   />
@@ -315,13 +315,13 @@ export function ModelCard() {
                       type="text"
                       inputmode="text"
                       class="mono-input"
-                      x-bind:data-field-key="'m:' + p.id + ':' + m.id + ':thinkingBudgetTokens'"
+                      x-bind:data-field-key="'m:' + p.id + ':' + (m._rowKey || m.id) + ':thinkingBudgetTokens'"
                       x-effect="if(document.activeElement !== $el) $el.value = m.thinkingBudgetTokens ?? ''"
-                      x-on:input="$store.app.updateModelToken(p.id, m.id, 'thinkingBudgetTokens', $event.target.value)"
-                      x-on:blur="$store.app.normalizeTokenInputEl(p.id, m.id, 'thinkingBudgetTokens', $el)"
-                      {...{ 'x-on:keydown.enter.prevent': '$store.app.normalizeTokenInputEl(p.id, m.id, \'thinkingBudgetTokens\', $el)' }}
+                      x-on:input="$store.app.updateModelToken(p.id, m._rowKey || m.id, 'thinkingBudgetTokens', $event.target.value)"
+                      x-on:blur="$store.app.normalizeTokenInputEl(p.id, m._rowKey || m.id, 'thinkingBudgetTokens', $el)"
+                      {...{ 'x-on:keydown.enter.prevent': '$store.app.normalizeTokenInputEl(p.id, m._rowKey || m.id, \'thinkingBudgetTokens\', $el)' }}
                       placeholder="-1 auto / 0 off / 8k"
-                      x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m.id, 'thinkingBudgetTokens') }"
+                      x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m._rowKey || m.id, 'thinkingBudgetTokens') }"
                     />
                     <span
                       class="token-badge"
@@ -332,7 +332,7 @@ export function ModelCard() {
                   </div>
                 </div>
               </div>
-              <div class="err" x-show="!!$store.app.modelError(p.id, m.id, 'thinkingBudgetTokens')" x-text="$store.app.modelError(p.id, m.id, 'thinkingBudgetTokens')"></div>
+              <div class="err" x-show="!!$store.app.modelError(p.id, m._rowKey || m.id, 'thinkingBudgetTokens')" x-text="$store.app.modelError(p.id, m._rowKey || m.id, 'thinkingBudgetTokens')"></div>
             </div>
           </template>
         </div>
@@ -349,13 +349,13 @@ export function ModelCard() {
                 type="text"
                 inputmode="text"
                 class="mono-input"
-                x-bind:data-field-key="'m:' + p.id + ':' + m.id + ':contextTokenLimit'"
+                x-bind:data-field-key="'m:' + p.id + ':' + (m._rowKey || m.id) + ':contextTokenLimit'"
                 x-effect="if(document.activeElement !== $el) $el.value = m.contextTokenLimit ?? ''"
-                x-on:input="$store.app.updateModelToken(p.id, m.id, 'contextTokenLimit', $event.target.value)"
-                x-on:blur="$store.app.normalizeTokenInputEl(p.id, m.id, 'contextTokenLimit', $el)"
-                {...{ 'x-on:keydown.enter.prevent': '$store.app.normalizeTokenInputEl(p.id, m.id, \'contextTokenLimit\', $el)' }}
+                x-on:input="$store.app.updateModelToken(p.id, m._rowKey || m.id, 'contextTokenLimit', $event.target.value)"
+                x-on:blur="$store.app.normalizeTokenInputEl(p.id, m._rowKey || m.id, 'contextTokenLimit', $el)"
+                {...{ 'x-on:keydown.enter.prevent': '$store.app.normalizeTokenInputEl(p.id, m._rowKey || m.id, \'contextTokenLimit\', $el)' }}
                 placeholder="e.g. 200k"
-                x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m.id, 'contextTokenLimit') }"
+                x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m._rowKey || m.id, 'contextTokenLimit') }"
               />
               <span
                 class="token-badge"
@@ -371,13 +371,13 @@ export function ModelCard() {
                   key={pr.label}
                   class="preset-chip"
                   x-bind:class={`{ 'active': Number(m.contextTokenLimit) === ${pr.value} }`}
-                  x-on:click={`$store.app.applyTokenPreset(p.id, m.id, 'contextTokenLimit', ${pr.value})`}
+                  x-on:click={`$store.app.applyTokenPreset(p.id, m._rowKey || m.id, 'contextTokenLimit', ${pr.value})`}
                 >
                   {pr.label}
                 </button>
               ))}
             </div>
-            <div class="err" x-show="!!$store.app.modelError(p.id, m.id, 'contextTokenLimit')" x-text="$store.app.modelError(p.id, m.id, 'contextTokenLimit')"></div>
+            <div class="err" x-show="!!$store.app.modelError(p.id, m._rowKey || m.id, 'contextTokenLimit')" x-text="$store.app.modelError(p.id, m._rowKey || m.id, 'contextTokenLimit')"></div>
           </div>
 
           <div class="field">
@@ -390,7 +390,7 @@ export function ModelCard() {
                 <input
                   type="checkbox"
                   x-bind:checked="m.noMaxTokens === true"
-                  x-on:change="$store.app.updateModelField(p.id, m.id, 'noMaxTokens', $event.target.checked)"
+                  x-on:change="$store.app.updateModelField(p.id, m._rowKey || m.id, 'noMaxTokens', $event.target.checked)"
                 />
                 <span>Omit</span>
               </label>
@@ -400,14 +400,14 @@ export function ModelCard() {
                 type="text"
                 inputmode="text"
                 class="mono-input"
-                x-bind:data-field-key="'m:' + p.id + ':' + m.id + ':maxOutputTokens'"
+                x-bind:data-field-key="'m:' + p.id + ':' + (m._rowKey || m.id) + ':maxOutputTokens'"
                 x-effect="if(document.activeElement !== $el) $el.value = m.maxOutputTokens ?? ''"
-                x-on:input="$store.app.updateModelToken(p.id, m.id, 'maxOutputTokens', $event.target.value)"
-                x-on:blur="$store.app.normalizeTokenInputEl(p.id, m.id, 'maxOutputTokens', $el)"
-                {...{ 'x-on:keydown.enter.prevent': '$store.app.normalizeTokenInputEl(p.id, m.id, \'maxOutputTokens\', $el)' }}
+                x-on:input="$store.app.updateModelToken(p.id, m._rowKey || m.id, 'maxOutputTokens', $event.target.value)"
+                x-on:blur="$store.app.normalizeTokenInputEl(p.id, m._rowKey || m.id, 'maxOutputTokens', $el)"
+                {...{ 'x-on:keydown.enter.prevent': '$store.app.normalizeTokenInputEl(p.id, m._rowKey || m.id, \'maxOutputTokens\', $el)' }}
                 x-bind:placeholder="m.noMaxTokens === true ? 'omitted' : 'e.g. 16k'"
                 x-bind:disabled="m.noMaxTokens === true"
-                x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m.id, 'maxOutputTokens') }"
+                x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m._rowKey || m.id, 'maxOutputTokens') }"
               />
               <span
                 class="token-badge"
@@ -423,27 +423,27 @@ export function ModelCard() {
                   key={pr.label}
                   class="preset-chip"
                   x-bind:class={`{ 'active': Number(m.maxOutputTokens) === ${pr.value} }`}
-                  x-on:click={`$store.app.applyTokenPreset(p.id, m.id, 'maxOutputTokens', ${pr.value})`}
+                  x-on:click={`$store.app.applyTokenPreset(p.id, m._rowKey || m.id, 'maxOutputTokens', ${pr.value})`}
                 >
                   {pr.label}
                 </button>
               ))}
             </div>
-            <div class="err" x-show="!!$store.app.modelError(p.id, m.id, 'maxOutputTokens')" x-text="$store.app.modelError(p.id, m.id, 'maxOutputTokens')"></div>
+            <div class="err" x-show="!!$store.app.modelError(p.id, m._rowKey || m.id, 'maxOutputTokens')" x-text="$store.app.modelError(p.id, m._rowKey || m.id, 'maxOutputTokens')"></div>
           </div>
         </div>
 
-        {/* 低频项折叠: Tooltip Markdown + QuickSwitch Options */}
+        {/* 低频项折叠: Model ID + Tooltip Markdown + QuickSwitch Options */}
         <div class="disclosure subtle">
           <button
             type="button"
             class="disclosure-head"
-            x-on:click="$store.app.toggleModelMore(p.id, m.id)"
+            x-on:click="$store.app.toggleModelMore(p.id, m._rowKey || m.id)"
           >
-            <span class="disclosure-caret" x-bind:class="{ 'open': $store.app.modelMoreOpen[p.id]?.[m.id] }">
+            <span class="disclosure-caret" x-bind:class="{ 'open': $store.app.modelMoreOpen[p.id]?.[m._rowKey || m.id] }">
               <IconChevron size={11} />
             </span>
-            <span class="disclosure-title">Tooltip & QuickSwitch</span>
+            <span class="disclosure-title">Model ID & QuickSwitch</span>
             <span
               class="disclosure-badge"
               x-show="$store.app.modelMoreSummary(m)"
@@ -452,7 +452,54 @@ export function ModelCard() {
             </span>
           </button>
 
-          <div class="disclosure-body" x-show="$store.app.modelMoreOpen[p.id]?.[m.id]" x-cloak>
+          <div class="disclosure-body" x-show="$store.app.modelMoreOpen[p.id]?.[m._rowKey || m.id]" x-cloak>
+            {/* Model ID (routing & Cursor picker key) + legacy normalize + aliases */}
+            <div class="field">
+              <div class="field-label-bar">
+                <label class="field-label">
+                  <span>Model ID</span>
+                  <span class="label-hint">routing & picker key</span>
+                </label>
+                <button
+                  type="button"
+                  class="btn-xs ghost"
+                  x-show="$store.app.isLegacyModelId(m.id)"
+                  x-on:click="$store.app.normalizeModelId(p.id, m._rowKey || m.id)"
+                  title="Derive a semantic ID from API Model and keep the old ID as an alias"
+                >
+                  Normalize
+                </button>
+              </div>
+              <input
+                type="text"
+                class="mono-input"
+                x-bind:data-field-key="'m:' + p.id + ':' + (m._rowKey || m.id) + ':id'"
+                x-effect="if(document.activeElement !== $el) $el.value = m.id || ''"
+                x-on:input="$store.app.updateModelId(p.id, m._rowKey || m.id, $event.target.value)"
+                x-on:blur="$store.app.touch(p.id, 'm:' + (m._rowKey || m.id) + ':id')"
+                placeholder="Auto-derived from API Model"
+                autocomplete="off"
+                x-bind:class="{ 'invalid': !!$store.app.modelError(p.id, m._rowKey || m.id, 'id') }"
+              />
+              <div class="err" x-show="!!$store.app.modelError(p.id, m._rowKey || m.id, 'id')" x-text="$store.app.modelError(p.id, m._rowKey || m.id, 'id')"></div>
+              <div class="alias-row" x-show="Array.isArray(m.aliases) && m.aliases.length > 0">
+                <span class="alias-label">Aliases</span>
+                <template x-for="al in (m.aliases || [])" x-bind:key="al">
+                  <span class="alias-chip">
+                    <span x-text="al"></span>
+                    <button
+                      type="button"
+                      class="qs-tag-x"
+                      title="Remove alias"
+                      x-on:click="$store.app.removeModelAlias(p.id, m._rowKey || m.id, al)"
+                    >
+                      &times;
+                    </button>
+                  </span>
+                </template>
+              </div>
+            </div>
+
             <div class="field">
               <label class="field-label">
                 <span>Tooltip Markdown</span>
@@ -461,7 +508,7 @@ export function ModelCard() {
               <textarea
                 rows={2}
                 x-effect="if(document.activeElement !== $el) $el.value = m.tooltipMarkdown || ''"
-                x-on:input="$store.app.updateModelField(p.id, m.id, 'tooltipMarkdown', $event.target.value)"
+                x-on:input="$store.app.updateModelField(p.id, m._rowKey || m.id, 'tooltipMarkdown', $event.target.value)"
                 placeholder="**Model name**<br/>Short description"
               >
               </textarea>
@@ -479,7 +526,7 @@ export function ModelCard() {
                   <div class="qs-row">
                     <span class="qs-label">Thinking Toggle</span>
                     <label class="qs-switch">
-                      <input type="checkbox" x-bind:checked="m.parameters?.thinking === true" x-on:change="$store.app.setEditParam(p.id, m.id, 'thinking', $event.target.checked || undefined)" />
+                      <input type="checkbox" x-bind:checked="m.parameters?.thinking === true" x-on:change="$store.app.setEditParam(p.id, m._rowKey || m.id, 'thinking', $event.target.checked || undefined)" />
                       <span class="qs-switch-track"></span>
                       <span class="qs-switch-knob"></span>
                     </label>
@@ -491,7 +538,7 @@ export function ModelCard() {
                   <div class="qs-row">
                     <span class="qs-label">Effort Levels</span>
                     <label class="qs-switch">
-                      <input type="checkbox" x-bind:checked="Array.isArray(m.parameters?.effort)" x-on:change={`$store.app.setEditParam(p.id, m.id, 'effort', $event.target.checked ? ${JSON.stringify(QS_LEVELS_ANTHROPIC)} : undefined)`} />
+                      <input type="checkbox" x-bind:checked="Array.isArray(m.parameters?.effort)" x-on:change={`$store.app.setEditParam(p.id, m._rowKey || m.id, 'effort', $event.target.checked ? ${JSON.stringify(QS_LEVELS_ANTHROPIC)} : undefined)`} />
                       <span class="qs-switch-track"></span>
                       <span class="qs-switch-knob"></span>
                     </label>
@@ -501,7 +548,7 @@ export function ModelCard() {
                       <div class="qs-chips">
                         {QS_LEVELS_ANTHROPIC.map(lv => (
                           <label class="qs-chip" key={lv}>
-                            <input type="checkbox" x-bind:checked={`!!m.parameters?.effort?.includes('${lv}')`} x-on:change={`$store.app.toggleEditParamArrayItem(p.id, m.id, 'effort', '${lv}', $event.target.checked)`} />
+                            <input type="checkbox" x-bind:checked={`!!m.parameters?.effort?.includes('${lv}')`} x-on:change={`$store.app.toggleEditParamArrayItem(p.id, m._rowKey || m.id, 'effort', '${lv}', $event.target.checked)`} />
                             <span>{lv}</span>
                           </label>
                         ))}
@@ -517,7 +564,7 @@ export function ModelCard() {
                   <div class="qs-row">
                     <span class="qs-label">Thinking Toggle</span>
                     <label class="qs-switch">
-                      <input type="checkbox" x-bind:checked="m.parameters?.thinking === true" x-on:change="$store.app.setEditParam(p.id, m.id, 'thinking', $event.target.checked || undefined)" />
+                      <input type="checkbox" x-bind:checked="m.parameters?.thinking === true" x-on:change="$store.app.setEditParam(p.id, m._rowKey || m.id, 'thinking', $event.target.checked || undefined)" />
                       <span class="qs-switch-track"></span>
                       <span class="qs-switch-knob"></span>
                     </label>
@@ -529,7 +576,7 @@ export function ModelCard() {
                   <div class="qs-row">
                     <span class="qs-label">Effort Levels</span>
                     <label class="qs-switch">
-                      <input type="checkbox" x-bind:checked="Array.isArray(m.parameters?.effort)" x-on:change={`$store.app.setEditParam(p.id, m.id, 'effort', $event.target.checked ? ${JSON.stringify(QS_LEVELS_GEMINI)} : undefined)`} />
+                      <input type="checkbox" x-bind:checked="Array.isArray(m.parameters?.effort)" x-on:change={`$store.app.setEditParam(p.id, m._rowKey || m.id, 'effort', $event.target.checked ? ${JSON.stringify(QS_LEVELS_GEMINI)} : undefined)`} />
                       <span class="qs-switch-track"></span>
                       <span class="qs-switch-knob"></span>
                     </label>
@@ -539,7 +586,7 @@ export function ModelCard() {
                       <div class="qs-chips">
                         {QS_LEVELS_GEMINI.map(lv => (
                           <label class="qs-chip" key={lv}>
-                            <input type="checkbox" x-bind:checked={`!!m.parameters?.effort?.includes('${lv}')`} x-on:change={`$store.app.toggleEditParamArrayItem(p.id, m.id, 'effort', '${lv}', $event.target.checked)`} />
+                            <input type="checkbox" x-bind:checked={`!!m.parameters?.effort?.includes('${lv}')`} x-on:change={`$store.app.toggleEditParamArrayItem(p.id, m._rowKey || m.id, 'effort', '${lv}', $event.target.checked)`} />
                             <span>{lv}</span>
                           </label>
                         ))}
@@ -555,7 +602,7 @@ export function ModelCard() {
                   <div class="qs-row">
                     <span class="qs-label">Reasoning Levels</span>
                     <label class="qs-switch">
-                      <input type="checkbox" x-bind:checked="Array.isArray(m.parameters?.reasoning)" x-on:change={`$store.app.setEditParam(p.id, m.id, 'reasoning', $event.target.checked ? ${JSON.stringify(QS_LEVELS_OPENAI)} : undefined)`} />
+                      <input type="checkbox" x-bind:checked="Array.isArray(m.parameters?.reasoning)" x-on:change={`$store.app.setEditParam(p.id, m._rowKey || m.id, 'reasoning', $event.target.checked ? ${JSON.stringify(QS_LEVELS_OPENAI)} : undefined)`} />
                       <span class="qs-switch-track"></span>
                       <span class="qs-switch-knob"></span>
                     </label>
@@ -565,7 +612,7 @@ export function ModelCard() {
                       <div class="qs-chips">
                         {QS_LEVELS_OPENAI.map(lv => (
                           <label class="qs-chip" key={lv}>
-                            <input type="checkbox" x-bind:checked={`!!m.parameters?.reasoning?.includes('${lv}')`} x-on:change={`$store.app.toggleEditParamArrayItem(p.id, m.id, 'reasoning', '${lv}', $event.target.checked)`} />
+                            <input type="checkbox" x-bind:checked={`!!m.parameters?.reasoning?.includes('${lv}')`} x-on:change={`$store.app.toggleEditParamArrayItem(p.id, m._rowKey || m.id, 'reasoning', '${lv}', $event.target.checked)`} />
                             <span>{lv}</span>
                           </label>
                         ))}
@@ -580,7 +627,7 @@ export function ModelCard() {
                 <div class="qs-row">
                   <span class="qs-label">Context Options</span>
                   <label class="qs-switch">
-                    <input type="checkbox" x-bind:checked="Array.isArray(m.parameters?.context)" x-on:change="$store.app.setEditParam(p.id, m.id, 'context', $event.target.checked ? [Number(m.contextTokenLimit) || 200000] : undefined)" />
+                    <input type="checkbox" x-bind:checked="Array.isArray(m.parameters?.context)" x-on:change="$store.app.setEditParam(p.id, m._rowKey || m.id, 'context', $event.target.checked ? [Number(m.contextTokenLimit) || 200000] : undefined)" />
                     <span class="qs-switch-track"></span>
                     <span class="qs-switch-knob"></span>
                   </label>
@@ -591,14 +638,14 @@ export function ModelCard() {
                       <template x-for="(cv, ci) in (m.parameters?.context || [])" x-bind:key="cv + '-' + ci">
                         <span class="qs-tag">
                           <span x-text="$store.app.fmtCtx(cv)"></span>
-                          <button type="button" class="qs-tag-x" x-on:click="$store.app.removeEditParamArrayIndex(p.id, m.id, 'context', ci)">&times;</button>
+                          <button type="button" class="qs-tag-x" x-on:click="$store.app.removeEditParamArrayIndex(p.id, m._rowKey || m.id, 'context', ci)">&times;</button>
                         </span>
                       </template>
                       <input
                         type="text"
                         class="qs-tag-input"
                         placeholder="+ 200k / 1m"
-                        {...{ 'x-on:keydown.enter.prevent': '$store.app.addEditParamContextValue(p.id, m.id, $event.target.value); $event.target.value = ""' }}
+                        {...{ 'x-on:keydown.enter.prevent': '$store.app.addEditParamContextValue(p.id, m._rowKey || m.id, $event.target.value); $event.target.value = ""' }}
                       />
                     </div>
                   </div>
@@ -610,7 +657,7 @@ export function ModelCard() {
                 <div class="qs-row">
                   <span class="qs-label">Fast Toggle</span>
                   <label class="qs-switch">
-                    <input type="checkbox" x-bind:checked="m.parameters?.fast === true" x-on:change="$store.app.setEditParam(p.id, m.id, 'fast', $event.target.checked || undefined)" />
+                    <input type="checkbox" x-bind:checked="m.parameters?.fast === true" x-on:change="$store.app.setEditParam(p.id, m._rowKey || m.id, 'fast', $event.target.checked || undefined)" />
                     <span class="qs-switch-track"></span>
                     <span class="qs-switch-knob"></span>
                   </label>
@@ -624,16 +671,16 @@ export function ModelCard() {
           <button
             type="button"
             class="btn-xs ghost"
-            x-on:click="$store.app.duplicateModel(p.id, m.id)"
+            x-on:click="$store.app.duplicateModel(p.id, m._rowKey || m.id)"
           >
             Duplicate
           </button>
           <button
             type="button"
             class="btn-xs danger"
-            x-bind:class="{ 'confirming': $store.app.isConfirming('del-m:' + p.id + ':' + m.id) }"
-            x-on:click="$store.app.armOrRun('del-m:' + p.id + ':' + m.id, () => $store.app.deleteModel(p.id, m.id))"
-            x-text="$store.app.isConfirming('del-m:' + p.id + ':' + m.id) ? 'Confirm remove?' : 'Remove'"
+            x-bind:class="{ 'confirming': $store.app.isConfirming('del-m:' + p.id + ':' + (m._rowKey || m.id)) }"
+            x-on:click="$store.app.armOrRun('del-m:' + p.id + ':' + (m._rowKey || m.id), () => $store.app.deleteModel(p.id, m._rowKey || m.id))"
+            x-text="$store.app.isConfirming('del-m:' + p.id + ':' + (m._rowKey || m.id)) ? 'Confirm remove?' : 'Remove'"
           >
           </button>
         </div>

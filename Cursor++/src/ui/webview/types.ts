@@ -24,6 +24,7 @@ export interface ModelParameters {
 
 export interface ModelDraft {
   id: string
+  aliases?: string[]
   apiModel: string
   displayName: string
   thinking: boolean
@@ -40,6 +41,12 @@ export interface ModelDraft {
   fastMode?: boolean
   tooltipMarkdown?: string
   parameters?: ModelParameters
+  /** 纯前端内存态行键 (x-for / 展开态 / 校验定位用，保存与比较时剥离) */
+  _rowKey?: string
+  /** 新建未手动改名时为 true：apiModel 变更自动派生语义 id */
+  _autoId?: boolean
+  /** 保存前在磁盘上记录的原始 id：用于改名时自动收入 aliases */
+  _savedId?: string
   [key: string]: unknown
 }
 

@@ -1445,6 +1445,32 @@ export const styles = /* css */ `
   }
   .custom-select-option.selected .custom-select-check { color: currentColor; }
 
+  /* Model ID aliases chips */
+  .alias-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .alias-label {
+    font-size: 10px;
+    color: var(--ui-muted);
+    margin-right: 2px;
+  }
+  .alias-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: var(--ui-radius-pill);
+    background: var(--ui-surface-sub);
+    border: 1px solid var(--ui-border-soft);
+    color: var(--ui-muted);
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: 10px;
+  }
+
   /* QuickSwitch inline list */
   .qs-list {
     display: flex;

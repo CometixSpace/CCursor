@@ -442,6 +442,7 @@ function buildAvailableModelFromByok(
     supportsSandboxing: model.supportsSandboxing ?? false,
     clientDisplayName: model.displayName,
     serverModelName: model.id,
+    ...(model.aliases && model.aliases.length > 0 ? { idAliases: model.aliases } : {}),
     namedModelSectionIndex: 0,
     degradationStatus: AvailableModelsResponse_DegradationStatus.UNSPECIFIED,
     tooltipData,
