@@ -15,6 +15,7 @@ import {
   isAuthFetchGuarded,
   isAuthServiceCaptured,
 } from './auth-fetch-guard.js';
+import { hasMessageEditFileDrop, isMessageEditFileDropPatched, patchMessageEditFileDrop } from './message-edit-file-drop.js';
 import { updateChecksums } from './checksum.js';
 import { loadRoutes } from './routes.js';
 import { BASE_REDIRECT } from './defaults.js';
@@ -40,12 +41,14 @@ export function isInjectPatched(code) {
 //         requestService IPC + disableRendererFallback, 暴露 __byokShouldRedirectRest 配合
 //         auth-fetch-guard 把命中 _restPaths 的 /auth/* 导回渲染进程 globalThis.fetch
 //   rev6: Agent Window (Molten / Glass) 设置页挂载独立 Cursor++ Tab (同源 /byok/panel iframe + 主题同步)
-export const HOOK_PAYLOAD_REV = '__byokHookRev6';
+//   rev7: 历史消息编辑框支持 Cursor 编辑器内拖入的文件引用 (见 message-edit-file-drop.js)
+export const HOOK_PAYLOAD_REV = '__byokHookRev7';
 export function isInjectCurrent(code) {
   return isInjectPatched(code) && code.slice(0, 200000).includes(HOOK_PAYLOAD_REV)
     && (!hasAgentHostTopology(code) || isAgentHostTopologyGuarded(code))
     && (!hasAuthFetchBypass(code) || isAuthFetchGuarded(code))
-    && (!hasAuthServiceRefresh(code) || isAuthServiceCaptured(code));
+    && (!hasAuthServiceRefresh(code) || isAuthServiceCaptured(code))
+    && (!hasMessageEditFileDrop(code) || isMessageEditFileDropPatched(code));
 }
 // ConnectRPC 客户端模块的 esbuild 注册键。
 //
@@ -710,6 +713,10 @@ function patchSingleWorkbench(filePath, label, paths, log) {
   const authSvc = captureAuthServiceRef(patched, label);
   patched = authSvc.source;
   if (authSvc.changed) log?.(`  Auth service ref captured (AST validated, SSE-open membership refresh)`);
+  // 2e. 历史编辑框: 捕获 PromptInput 未接收的 workbench 文件拖放, 复用原生 mention 插入
+  const editFileDrop = patchMessageEditFileDrop(patched, label);
+  patched = editFileDrop.source;
+  if (editFileDrop.changed) log?.('  Message edit workbench file drops routed to native file mentions');
   // 3. 注入 hook payload (放最前面优先执行)
   const payload = buildHookPayload(paths.hasGlass, label);
   patched = `/* CURSOR-BYOK-HOOK-START */${payload}/* CURSOR-BYOK-HOOK-END */;${patched}`;
