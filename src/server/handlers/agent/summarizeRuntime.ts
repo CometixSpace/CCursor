@@ -50,7 +50,7 @@ export async function* handleSummarizeAction(
         session,
         conversationId: parsed.conversationId,
         generationId,
-        modelId: parsed.modelId,
+        modelId: route.model,
         contextUsagePercent,
         contextTokens: currentTokenDetails.usedTokens,
         contextWindowSize: currentTokenDetails.maxTokens,

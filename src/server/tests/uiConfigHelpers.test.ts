@@ -9,6 +9,7 @@ import {
   parseTokenInput,
   providersEqual,
   rowsToHeaders,
+  stripProviderUiFields,
 } from '../../ui/webview/canonical'
 import { validateProvider } from '../../ui/webview/validation'
 import { matchCatalogEntry, resetCatalogCacheForTests, searchCatalog, setCatalogForTests } from '../config/catalogStore'
@@ -70,12 +71,28 @@ describe('ui canonical & token helpers', () => {
     expect(rowsToHeaders([])).toBeUndefined()
   })
 
-  it('derives readable display names and checks provider equality', () => {
+  it('derives readable display names, checks provider equality, and strips Proxy wrappers for postMessage', () => {
     expect(deriveDisplayName('anthropic/claude-sonnet-4-5')).toBe('claude-sonnet-4-5')
     expect(deriveDisplayName('gemini-2.5-pro', 'Gemini 2.5 Pro')).toBe('Gemini 2.5 Pro')
     const p1 = baseProvider()
     const p2 = baseProvider()
     expect(providersEqual(p1, p2)).toBe(true)
+
+    // 模拟 Alpine.js 嵌套响应式 Proxy，确保 stripProviderUiFields 结果可通过 structuredClone (MessagePort.postMessage)
+    const wrapProxy = <T extends object>(obj: T): T => new Proxy(obj, {
+      get(target, prop, receiver) {
+        const val = Reflect.get(target, prop, receiver)
+        return val && typeof val === 'object' ? wrapProxy(val) : val
+      },
+    })
+    const proxied = wrapProxy({
+      ...baseProvider(),
+      models: [{ ...baseProvider().models[0], _rowKey: 'row-1', _autoId: false, _savedId: 'model-1', aliases: ['model-4vauvz'] }],
+    })
+    const stripped = stripProviderUiFields(proxied)
+    expect(() => structuredClone(stripped)).not.toThrow()
+    expect((stripped.models as any[])[0]._rowKey).toBeUndefined()
+    expect((stripped.models as any[])[0].aliases).toEqual(['model-4vauvz'])
   })
 })
 
@@ -377,11 +394,45 @@ describe('rendered sidebar HTML & Alpine directive syntax', () => {
       registeredStore.importSelectedRemoteModels('provider-1')
       const imported = registeredStore.getDraft('provider-1').models.find((m: any) => m.apiModel === 'gemini-2.5-pro')
       expect(imported).toBeTruthy()
+      expect(imported.id).toBe('gemini-2.5-pro')
       expect(imported.displayName).toBe('Gemini 2.5 Pro')
       expect(imported.contextTokenLimit).toBe(1_048_576)
       expect(imported.maxOutputTokens).toBe(65_536)
       expect(imported.thinking).toBe(true)
       expect(imported.parameters?.thinking).toBe(true)
+
+      // 5b. 语义化模型 ID 自动派生、同供应商复制去重、手动改名不丢 _rowKey 且保存自动记入 aliases
+      const manual = registeredStore.addModel('provider-1')
+      const manualKey = manual._rowKey
+      expect(manualKey).toBeTruthy()
+      registeredStore.updateModelField('provider-1', manualKey, 'apiModel', 'gpt-5.4')
+      expect(manual.id).toBe('gpt-5.4')
+      registeredStore.updateModelField('provider-1', manualKey, 'displayName', 'GPT-5.4')
+      registeredStore.updateModelToken('provider-1', manualKey, 'contextTokenLimit', '200k')
+      registeredStore.updateModelToken('provider-1', manualKey, 'maxOutputTokens', '16k')
+      registeredStore.duplicateModel('provider-1', manualKey)
+      const dup = registeredStore.getDraft('provider-1').models.find((m: any) => m.id === 'gpt-5.4-2')
+      expect(dup).toBeTruthy()
+      expect(dup._rowKey).not.toBe(manualKey)
+
+      // 旧随机 model-xxxxxx 一键规范化并保留旧 ID 到 aliases
+      const legacy = registeredStore.addModel('provider-1', {
+        id: 'model-4vauvz',
+        apiModel: 'claude-opus-4-6',
+        displayName: 'Claude Opus 4.6',
+        contextTokenLimit: 200_000,
+        maxOutputTokens: 16_384,
+      })
+      expect(registeredStore.hasLegacyModelIds('provider-1')).toBe(true)
+      registeredStore.normalizeProviderModelIds('provider-1')
+      expect(legacy.id).toBe('claude-opus-4-6')
+      expect(legacy.aliases).toEqual(['model-4vauvz'])
+      expect(registeredStore.hasLegacyModelIds('provider-1')).toBe(false)
+
+      // 5c. 跨供应商 Model ID 冲突校验
+      const p2 = baseProvider({ id: 'provider-2', name: 'Backup' })
+      p2.models[0].id = 'model-1'
+      expect(validateProvider(p2, [baseProvider(), p2]).ok).toBe(false)
 
       // 6. 二次确认防误操作
       let executed = 0

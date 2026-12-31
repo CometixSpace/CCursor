@@ -1,4 +1,6 @@
 import type { ProviderDraft, ProviderType, ValidationErrorItem, ValidationResult } from './types'
+import { validateModelIdValue } from '../../server/handlers/models/modelId'
+import { modelKey } from './canonical'
 
 const VALID_TYPES: readonly ProviderType[] = ['anthropic', 'openai-chat', 'openai-responses', 'gemini']
 
@@ -69,10 +71,23 @@ export function validateProvider(
   if (headersInvalid)
     addProviderError('headers', 'Custom Headers', 'Invalid JSON object')
 
-  const modelIds = new Set<string>()
+  // 收集其他 Provider 的所有主 Model ID，禁止跨供应商重名被静默 first-wins 丢弃
+  const otherProviderModelIds = new Set<string>()
+  for (const other of allProviders) {
+    if (other.id === pid)
+      continue
+    for (const om of other.models || []) {
+      const oid = (om.id || '').trim()
+      if (oid)
+        otherProviderModelIds.add(oid)
+    }
+  }
+
+  const localModelIds = new Set<string>()
   for (const m of p.models || []) {
+    const mKey = modelKey(m)
     const me: Record<string, string> = {}
-    const modelLabel = m.displayName?.trim() || m.apiModel?.trim() || m.id
+    const modelLabel = m.displayName?.trim() || m.apiModel?.trim() || m.id || 'Model'
 
     const addModelError = (field: string, fieldLabel: string, message: string) => {
       if (me[field])
@@ -81,9 +96,9 @@ export function validateProvider(
       orderedErrors.push({
         scope: 'model',
         pid,
-        mid: m.id,
+        mid: mKey,
         field,
-        domKey: `m:${pid}:${m.id}:${field}`,
+        domKey: `m:${pid}:${mKey}:${field}`,
         label: `${modelLabel} · ${fieldLabel}`,
         message,
       })
@@ -93,9 +108,20 @@ export function validateProvider(
       addModelError('apiModel', 'API Model', 'API model ID is required')
     if (!m.displayName?.trim())
       addModelError('displayName', 'Display Name', 'Display name is required')
-    if (modelIds.has(m.id))
-      addModelError('id', 'Model ID', 'Duplicate model ID')
-    modelIds.add(m.id)
+
+    const trimmedId = (m.id || '').trim()
+    // 刚新建且 apiModel 尚未填写时由 apiModel 校验提示即可，避免空行双重报错
+    if (m.apiModel?.trim() || !m._autoId) {
+      const idErr = validateModelIdValue(trimmedId)
+      if (idErr)
+        addModelError('id', 'Model ID', idErr)
+      else if (localModelIds.has(trimmedId))
+        addModelError('id', 'Model ID', 'Duplicate model ID in this provider')
+      else if (otherProviderModelIds.has(trimmedId))
+        addModelError('id', 'Model ID', 'Already used by another provider (add prefix like provider/model)')
+    }
+    if (trimmedId)
+      localModelIds.add(trimmedId)
 
     // contextTokenLimit 必填 — 影响 Cursor UI 上下文进度条
     if (m.contextTokenLimit === undefined || m.contextTokenLimit === null || m.contextTokenLimit === '') {
@@ -149,7 +175,7 @@ export function validateProvider(
     }
 
     if (Object.keys(me).length > 0)
-      modelErrors[m.id] = me
+      modelErrors[mKey] = me
   }
 
   return {

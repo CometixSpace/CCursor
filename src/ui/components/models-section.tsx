@@ -14,6 +14,15 @@ export function ModelsSection() {
           <button
             type="button"
             class="btn-xs ghost"
+            x-show="$store.app.hasLegacyModelIds(p.id)"
+            x-on:click="$store.app.normalizeProviderModelIds(p.id)"
+            title="Replace random model-xxxxxx IDs with semantic IDs (preserving old IDs as aliases)"
+          >
+            Clean IDs
+          </button>
+          <button
+            type="button"
+            class="btn-xs ghost"
             x-show="($store.app.getDraft(p.id).models || []).length > 0"
             x-on:click="$store.app.toggleAllModels(p.id)"
             x-text="$store.app.allModelsEnabled(p.id) ? 'All Off' : 'All On'"
@@ -177,7 +186,7 @@ export function ModelsSection() {
       </template>
 
       <div class="models-list">
-        <template x-for="(m, mIdx) in ($store.app.getDraft(p.id).models || [])" x-bind:key="m.id">
+        <template x-for="(m, mIdx) in ($store.app.getDraft(p.id).models || [])" x-bind:key="m._rowKey || m.id">
           <ModelCard />
         </template>
       </div>

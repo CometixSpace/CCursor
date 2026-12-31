@@ -23,13 +23,20 @@ import type {
   ValidationResult,
 } from './types'
 import {
+  deriveSemanticModelId,
+  isLegacyRandomModelId,
+  normalizeAliases,
+} from '../../server/handlers/models/modelId'
+import {
   clone,
   deriveDisplayName,
   formatTokenShort,
   headersToRows,
+  modelKey,
   parseTokenInput,
   providersEqual,
   rowsToHeaders,
+  stripProviderUiFields,
   uid,
 } from './canonical'
 import { createPanelTransport } from './transport'
@@ -47,6 +54,41 @@ function defaultThinkingLevelForType(pType: ProviderType): ThinkingLevel {
   return pType === 'anthropic' ? 'high' : 'medium'
 }
 
+/** 为来自磁盘/服务端的 providers 绑定稳定内存态 `_rowKey` 与 `_savedId`，跨保存保留展开态和输入焦点 */
+function hydrateProvidersList(
+  incoming: ProviderDraft[] | undefined,
+  prevProviders: ProviderDraft[] | undefined,
+  drafts?: Record<string, ProviderDraft>,
+): ProviderDraft[] {
+  if (!Array.isArray(incoming))
+    return []
+  const prevById = new Map((prevProviders || []).map(p => [p.id, p]))
+  return incoming.map((p) => {
+    const prevProvider = drafts?.[p.id] ?? prevById.get(p.id)
+    const prevModels = prevProvider?.models || []
+    const claimed = new Set<number>()
+    const nextModels = (p.models || []).map((m) => {
+      let matchIdx = prevModels.findIndex((pm, i) => !claimed.has(i) && pm.id === m.id)
+      if (matchIdx < 0 && Array.isArray(m.aliases) && m.aliases.length > 0) {
+        matchIdx = prevModels.findIndex((pm, i) => !claimed.has(i) && (m.aliases!.includes(pm.id) || (pm._savedId && m.aliases!.includes(pm._savedId))))
+      }
+      if (matchIdx < 0) {
+        matchIdx = prevModels.findIndex((pm, i) => !claimed.has(i) && pm._savedId === m.id)
+      }
+      const matched = matchIdx >= 0 ? prevModels[matchIdx] : undefined
+      if (matchIdx >= 0)
+        claimed.add(matchIdx)
+      return {
+        ...m,
+        _rowKey: matched?._rowKey || m._rowKey || uid('row'),
+        _savedId: m.id,
+        _autoId: false,
+      }
+    })
+    return { ...p, models: nextModels }
+  })
+}
+
 export function initApp(Alpine: AlpineType) {
   const handleMessage = (msg: any) => {
     const s = Alpine.store('app') as any
@@ -54,7 +96,11 @@ export function initApp(Alpine: AlpineType) {
       return
 
     if (msg?.type === 'state') {
-      s.state = msg.state
+      const prevProviders = s.state?.providers || []
+      s.state = {
+        ...msg.state,
+        providers: hydrateProvidersList(msg.state?.providers, prevProviders, s.drafts),
+      }
       if (!s.webToolsOpen && msg.state?.webTools)
         s.webTools = clone(msg.state.webTools)
       for (const pid of Object.keys(s.drafts)) {
@@ -68,7 +114,11 @@ export function initApp(Alpine: AlpineType) {
     }
     else if (msg?.type === 'saveProvidersResult') {
       if (msg.state) {
-        s.state = msg.state
+        const prevProviders = s.state?.providers || []
+        s.state = {
+          ...msg.state,
+          providers: hydrateProvidersList(msg.state?.providers, prevProviders, s.drafts),
+        }
         if (!s.webToolsOpen && msg.state?.webTools)
           s.webTools = clone(msg.state.webTools)
       }
@@ -301,12 +351,52 @@ export function initApp(Alpine: AlpineType) {
     ensureDraft(pid: string): ProviderDraft {
       if (!this.drafts[pid]) {
         const base = this.baseProvider(pid)
-        if (base)
-          this.drafts[pid] = clone(base)
-        else
+        if (base) {
+          const cloned = clone(base)
+          for (const m of cloned.models || []) {
+            if (!m._rowKey)
+              m._rowKey = uid('row')
+            if (m._savedId === undefined && m.id)
+              m._savedId = m.id
+          }
+          this.drafts[pid] = cloned
+        }
+        else {
           return {} as ProviderDraft
+        }
       }
       return this.drafts[pid]
+    },
+
+    _findModel(d: ProviderDraft | undefined, key: string): ModelDraft | undefined {
+      return (d?.models || []).find((x: ModelDraft) => x._rowKey === key || x.id === key)
+    },
+
+    _collectUsedModelIds(pid: string, excludeKey?: string): { usedIds: Set<string>, otherProviderIds: Set<string> } {
+      const usedIds = new Set<string>()
+      const otherProviderIds = new Set<string>()
+      for (const provider of this.providers as ProviderDraft[]) {
+        for (const m of provider.models || []) {
+          if (provider.id === pid && excludeKey && (m._rowKey === excludeKey || m.id === excludeKey))
+            continue
+          const trimmed = (m.id || '').trim()
+          if (!trimmed)
+            continue
+          usedIds.add(trimmed)
+          if (provider.id !== pid)
+            otherProviderIds.add(trimmed)
+        }
+      }
+      return { usedIds, otherProviderIds }
+    },
+
+    isLegacyModelId(id: string | undefined | null): boolean {
+      return isLegacyRandomModelId(id)
+    },
+
+    hasLegacyModelIds(pid: string): boolean {
+      const models = this.getDraft(pid).models || []
+      return models.some((m: ModelDraft) => isLegacyRandomModelId(m.id))
     },
 
     isDirty(pid: string): boolean {
@@ -393,6 +483,10 @@ export function initApp(Alpine: AlpineType) {
 
     modelMoreSummary(m: ModelDraft): string {
       const parts: string[] = []
+      if (isLegacyRandomModelId(m.id))
+        parts.push('Legacy ID')
+      else if (m.id?.trim())
+        parts.push(m.id.trim().length > 26 ? `${m.id.trim().slice(0, 25)}…` : m.id.trim())
       if (m.tooltipMarkdown?.trim())
         parts.push('Tooltip')
       const qsCount = this.countQuickSwitch(m)
@@ -588,7 +682,7 @@ export function initApp(Alpine: AlpineType) {
     // ── Model 字段更新 ──
     updateModelField(pid: string, mid: string, field: string, value: any) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m)
         return
 
@@ -611,13 +705,81 @@ export function initApp(Alpine: AlpineType) {
         m[field] = value
       }
 
+      if (field === 'apiModel' && m._autoId === true) {
+        const mKey = modelKey(m)
+        m.id = deriveSemanticModelId(String(value || ''), d, this._collectUsedModelIds(pid, mKey))
+      }
+
       if (field === 'thinking' || field === 'thinkingLevel')
-        this._syncQsFromDefaults(pid, mid)
+        this._syncQsFromDefaults(pid, modelKey(m))
+    },
+
+    updateModelId(pid: string, mid: string, raw: string) {
+      const d = this.ensureDraft(pid)
+      const m = this._findModel(d, mid)
+      if (!m)
+        return
+      m._autoId = false
+      m.id = raw
+    },
+
+    normalizeModelId(pid: string, mid: string): boolean {
+      const d = this.ensureDraft(pid)
+      const m = this._findModel(d, mid)
+      if (!m)
+        return false
+      const source = (m.apiModel || '').trim()
+      if (!source) {
+        this.toast('Enter API Model first to derive a semantic ID', 'warn', 3000)
+        return false
+      }
+      const prevId = (m.id || '').trim()
+      const mKey = modelKey(m)
+      const nextId = deriveSemanticModelId(source, d, this._collectUsedModelIds(pid, mKey))
+      if (!nextId || nextId === prevId)
+        return false
+      if (prevId) {
+        const nextAliases = normalizeAliases([...(m.aliases || []), prevId], nextId)
+        if (nextAliases)
+          m.aliases = nextAliases
+        else
+          delete m.aliases
+      }
+      m.id = nextId
+      m._autoId = false
+      return true
+    },
+
+    normalizeProviderModelIds(pid: string) {
+      const d = this.ensureDraft(pid)
+      let count = 0
+      for (const m of d.models || []) {
+        if (!isLegacyRandomModelId(m.id) || !m.apiModel?.trim())
+          continue
+        if (this.normalizeModelId(pid, modelKey(m)))
+          count++
+      }
+      if (count > 0)
+        this.toast(`Normalized ${count} model ${count === 1 ? 'ID' : 'IDs'} (old IDs kept as aliases) — Save to apply`, 'info', 4000)
+      else
+        this.toast('No legacy random model IDs to normalize', 'info', 2500)
+    },
+
+    removeModelAlias(pid: string, mid: string, alias: string) {
+      const d = this.ensureDraft(pid)
+      const m = this._findModel(d, mid)
+      if (!m || !Array.isArray(m.aliases))
+        return
+      const next = m.aliases.filter((a: string) => a !== alias)
+      if (next.length > 0)
+        m.aliases = next
+      else
+        delete m.aliases
     },
 
     setThinkingMode(pid: string, mid: string, mode: 'level' | 'budget') {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m)
         return
       if (mode === 'level') {
@@ -630,13 +792,13 @@ export function initApp(Alpine: AlpineType) {
         if (m.thinkingBudgetTokens === undefined)
           m.thinkingBudgetTokens = d.type === 'gemini' ? -1 : 10000
       }
-      this._syncQsFromDefaults(pid, mid)
+      this._syncQsFromDefaults(pid, modelKey(m))
     },
 
     /** 支持直接输入 200k / 1m / 128,000 或纯数字 */
     updateModelToken(pid: string, mid: string, field: 'contextTokenLimit' | 'maxOutputTokens' | 'thinkingBudgetTokens', raw: string) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m)
         return
 
@@ -657,7 +819,7 @@ export function initApp(Alpine: AlpineType) {
       }
 
       if (field === 'thinkingBudgetTokens')
-        this._syncQsFromDefaults(pid, mid)
+        this._syncQsFromDefaults(pid, modelKey(m))
     },
 
     /** blur / Enter 时把 "200k" 规范化回显为标准整数 "200000" */
@@ -672,7 +834,7 @@ export function initApp(Alpine: AlpineType) {
 
     applyTokenPreset(pid: string, mid: string, field: 'contextTokenLimit' | 'maxOutputTokens', value: number) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m)
         return
       m[field] = value
@@ -680,7 +842,7 @@ export function initApp(Alpine: AlpineType) {
         m.contextTokenLimitForMaxMode = value
       if (field === 'maxOutputTokens' && m.noMaxTokens)
         m.noMaxTokens = false
-      this.touch(pid, `m:${mid}:${field}`)
+      this.touch(pid, `m:${modelKey(m)}:${field}`)
     },
 
     // ── Provider / Model 增删改序与复制 ──
@@ -723,7 +885,21 @@ export function initApp(Alpine: AlpineType) {
       const copy: ProviderDraft = clone(src)
       copy.id = uid('provider')
       copy.name = name
-      copy.models = (copy.models || []).map(m => ({ ...m, id: uid('model') }))
+      const { usedIds, otherProviderIds } = this._collectUsedModelIds(copy.id)
+      copy.models = (copy.models || []).map((m) => {
+        const nextId = deriveSemanticModelId(m.apiModel || m.id, copy, { usedIds, otherProviderIds })
+        if (nextId)
+          usedIds.add(nextId)
+        const nextModel: ModelDraft = {
+          ...m,
+          id: nextId,
+          _rowKey: uid('row'),
+          _autoId: false,
+        }
+        delete nextModel.aliases
+        delete nextModel._savedId
+        return nextModel
+      })
       this.drafts[copy.id] = copy
       this.expanded[copy.id] = true
       this.toast(`Duplicated "${src.name || 'Provider'}" — edit and save when ready`, 'info')
@@ -731,13 +907,20 @@ export function initApp(Alpine: AlpineType) {
 
     addModel(pid: string, initial?: Partial<ModelDraft>, expand = true): ModelDraft {
       const d = this.ensureDraft(pid)
+      const rowKey = uid('row')
+      const initApiModel = (initial?.apiModel || '').trim()
+      const initId = (initial?.id || '').trim()
+      const derivedId = initId || (initApiModel ? deriveSemanticModelId(initApiModel, d, this._collectUsedModelIds(pid)) : '')
       const m: ModelDraft = {
-        id: uid('model'),
+        id: derivedId,
         apiModel: '',
         displayName: '',
         thinking: false,
         defaultOn: true,
         ...initial,
+        ...(initId ? {} : { id: derivedId }),
+        _rowKey: rowKey,
+        _autoId: !initId,
       }
       if (!d.models)
         d.models = []
@@ -745,7 +928,7 @@ export function initApp(Alpine: AlpineType) {
       if (expand) {
         if (!this.modelExpanded[pid])
           this.modelExpanded[pid] = {}
-        this.modelExpanded[pid][m.id] = true
+        this.modelExpanded[pid][rowKey] = true
       }
       return m
     },
@@ -753,22 +936,27 @@ export function initApp(Alpine: AlpineType) {
     duplicateModel(pid: string, mid: string) {
       const d = this.ensureDraft(pid)
       const list = d.models || []
-      const idx = list.findIndex((x: ModelDraft) => x.id === mid)
+      const idx = list.findIndex((x: ModelDraft) => x._rowKey === mid || x.id === mid)
       if (idx < 0)
         return
       const copy = clone(list[idx])
-      copy.id = uid('model')
+      const rowKey = uid('row')
+      copy._rowKey = rowKey
+      copy._autoId = false
+      delete copy._savedId
+      delete copy.aliases
+      copy.id = deriveSemanticModelId(copy.apiModel || copy.id, d, this._collectUsedModelIds(pid))
       copy.displayName = copy.displayName ? `${copy.displayName} (Copy)` : ''
       list.splice(idx + 1, 0, copy)
       if (!this.modelExpanded[pid])
         this.modelExpanded[pid] = {}
-      this.modelExpanded[pid][copy.id] = true
+      this.modelExpanded[pid][rowKey] = true
     },
 
     moveModel(pid: string, mid: string, dir: number) {
       const d = this.ensureDraft(pid)
       const list = d.models || []
-      const idx = list.findIndex((x: ModelDraft) => x.id === mid)
+      const idx = list.findIndex((x: ModelDraft) => x._rowKey === mid || x.id === mid)
       const target = idx + dir
       if (idx < 0 || target < 0 || target >= list.length)
         return
@@ -794,17 +982,19 @@ export function initApp(Alpine: AlpineType) {
 
     deleteModel(pid: string, mid: string) {
       const d = this.ensureDraft(pid)
-      d.models = (d.models || []).filter((x: ModelDraft) => x.id !== mid)
+      const target = this._findModel(d, mid)
+      const mKey = target ? modelKey(target) : mid
+      d.models = (d.models || []).filter((x: ModelDraft) => x._rowKey !== mKey && x.id !== mid)
       if (this.modelExpanded[pid])
-        delete this.modelExpanded[pid][mid]
+        delete this.modelExpanded[pid][mKey]
       if (this.modelMoreOpen[pid])
-        delete this.modelMoreOpen[pid][mid]
+        delete this.modelMoreOpen[pid][mKey]
     },
 
     // ── QuickSwitch 联动与编辑 ──
     _syncQsFromDefaults(pid: string, mid: string) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m)
         return
       const pType = d.type
@@ -834,7 +1024,7 @@ export function initApp(Alpine: AlpineType) {
 
     setEditParam(pid: string, mid: string, key: string, value: any) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m)
         return
       if (!m.parameters)
@@ -849,7 +1039,7 @@ export function initApp(Alpine: AlpineType) {
 
     toggleEditParamArrayItem(pid: string, mid: string, key: string, item: string, checked: boolean) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m?.parameters)
         return
       const arr: string[] = (m.parameters as any)[key]
@@ -863,7 +1053,7 @@ export function initApp(Alpine: AlpineType) {
 
     removeEditParamArrayIndex(pid: string, mid: string, key: string, index: number) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m?.parameters)
         return
       const arr: any[] = (m.parameters as any)[key]
@@ -874,7 +1064,7 @@ export function initApp(Alpine: AlpineType) {
 
     addEditParamContextValue(pid: string, mid: string, raw: string) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m?.parameters || !Array.isArray(m.parameters.context))
         return
       const value = parseTokenInput(raw)
@@ -912,7 +1102,7 @@ export function initApp(Alpine: AlpineType) {
       const tmp = list[idx]
       list[idx] = list[target]
       list[target] = tmp
-      this.post('saveProviders', { providers: JSON.parse(JSON.stringify(list)) })
+      this.post('saveProviders', { providers: list.map(p => stripProviderUiFields(p)) })
     },
 
     deleteProvider(pid: string) {
@@ -928,7 +1118,7 @@ export function initApp(Alpine: AlpineType) {
       if (!wasSaved)
         return
       const remaining = (this.state?.providers || []).filter((p: ProviderDraft) => p.id !== pid)
-      this.post('saveProviders', { providers: JSON.parse(JSON.stringify(remaining)) })
+      this.post('saveProviders', { providers: remaining.map((p: ProviderDraft) => stripProviderUiFields(p)) })
     },
 
     saveProvider(pid: string) {
@@ -937,9 +1127,19 @@ export function initApp(Alpine: AlpineType) {
       try {
         this.submitted[pid] = true
         const p = this.getProviderView(pid)
+        // 兜底: 若存在已填 apiModel 但 id 为空的模型，先自动派生语义 ID
+        for (const m of p.models || []) {
+          if (!m.id?.trim() && m.apiModel?.trim()) {
+            const d = this.ensureDraft(pid)
+            const target = this._findModel(d, modelKey(m))
+            if (target)
+              target.id = deriveSemanticModelId(target.apiModel, d, this._collectUsedModelIds(pid, modelKey(target)))
+          }
+        }
+        const latest = this.getProviderView(pid)
         const v = this.validate(pid)
         if (!v.ok) {
-          const providerName = p.name || 'Provider'
+          const providerName = latest.name || 'Provider'
           const first = v.orderedErrors[0]
           const count = v.orderedErrors.length
           this.toast(
@@ -953,10 +1153,15 @@ export function initApp(Alpine: AlpineType) {
           this.expanded[pid] = true
           if (first.scope === 'provider' && (first.field === 'proxyUrl' || first.field === 'headers'))
             this.advancedOpen[pid] = true
-          for (const mid of Object.keys(v.modelErrors)) {
+          for (const [mKey, me] of Object.entries(v.modelErrors) as [string, Record<string, string>][]) {
             if (!this.modelExpanded[pid])
               this.modelExpanded[pid] = {}
-            this.modelExpanded[pid][mid] = true
+            this.modelExpanded[pid][mKey] = true
+            if (me.id) {
+              if (!this.modelMoreOpen[pid])
+                this.modelMoreOpen[pid] = {}
+              this.modelMoreOpen[pid][mKey] = true
+            }
           }
           requestAnimationFrame(() => {
             const target = document.querySelector(`[data-field-key="${CSS.escape(first.domKey)}"]`) as HTMLElement | null
@@ -969,19 +1174,30 @@ export function initApp(Alpine: AlpineType) {
           return
         }
 
-        const snapshot = clone(p)
+        const prepared = clone(latest)
+        // 若用户改了已保存模型的 id，自动把旧 id 收入 aliases 保障历史会话不断链
+        for (const m of prepared.models || []) {
+          const nextId = (m.id || '').trim()
+          m.id = nextId
+          if (m._savedId && m._savedId !== nextId) {
+            const nextAliases = normalizeAliases([...(m.aliases || []), m._savedId], nextId)
+            if (nextAliases)
+              m.aliases = nextAliases
+          }
+        }
+        const cleanSnapshot = stripProviderUiFields(prepared) as unknown as ProviderDraft
         const baseProviders: ProviderDraft[] = [...(this.state?.providers || [])]
         const idx = baseProviders.findIndex(x => x.id === pid)
         const nextProviders = idx >= 0
-          ? baseProviders.map(x => x.id === pid ? snapshot : x)
-          : [...baseProviders, snapshot]
+          ? baseProviders.map(x => x.id === pid ? cleanSnapshot : stripProviderUiFields(x))
+          : [...baseProviders.map(x => stripProviderUiFields(x)), cleanSnapshot]
         const requestId = uid('save')
-        this.saveSnapshots[requestId] = { targetIds: [pid], snapshots: { [pid]: snapshot } }
+        this.saveSnapshots[requestId] = { targetIds: [pid], snapshots: { [pid]: cleanSnapshot } }
         this.savingProviders[pid] = true
         this.post('saveProviders', {
           requestId,
           targetIds: [pid],
-          providers: JSON.parse(JSON.stringify(nextProviders)),
+          providers: nextProviders,
         })
       }
       catch (e) {
@@ -1065,17 +1281,20 @@ export function initApp(Alpine: AlpineType) {
 
     applyCatalogEntry(pid: string, mid: string, entry: CatalogItem) {
       const d = this.ensureDraft(pid)
-      const m = (d.models || []).find((x: ModelDraft) => x.id === mid)
+      const m = this._findModel(d, mid)
       if (!m)
         return
 
+      const mKey = modelKey(m)
       m.apiModel = entry.id
+      if (m._autoId === true)
+        m.id = deriveSemanticModelId(entry.id, d, this._collectUsedModelIds(pid, mKey))
       this._applyCatalogToModel(d, m, entry, true)
-      this._syncQsFromDefaults(pid, mid)
+      this._syncQsFromDefaults(pid, mKey)
       this.ac = null
 
       // 直接精准同步该模型 API Model 输入框的值，不再依赖 document.activeElement
-      const inputEl = document.querySelector(`[data-field-key="${CSS.escape(`m:${pid}:${mid}:apiModel`)}"]`) as HTMLInputElement | null
+      const inputEl = document.querySelector(`[data-field-key="${CSS.escape(`m:${pid}:${mKey}:apiModel`)}"]`) as HTMLInputElement | null
       if (inputEl) {
         inputEl.value = m.apiModel
         inputEl.blur()
@@ -1190,7 +1409,7 @@ export function initApp(Alpine: AlpineType) {
       }, expand)
       if (item.catalog) {
         this._applyCatalogToModel(d, m, item.catalog, false)
-        this._syncQsFromDefaults(pid, m.id)
+        this._syncQsFromDefaults(pid, modelKey(m))
       }
       return m
     },
@@ -1209,7 +1428,7 @@ export function initApp(Alpine: AlpineType) {
       else {
         // 未命中目录时自动聚焦到上下文限制，引导补全必填项
         requestAnimationFrame(() => {
-          const el = document.querySelector(`[data-field-key="${CSS.escape(`m:${pid}:${m.id}:contextTokenLimit`)}"]`) as HTMLElement | null
+          const el = document.querySelector(`[data-field-key="${CSS.escape(`m:${pid}:${modelKey(m)}:contextTokenLimit`)}"]`) as HTMLElement | null
           el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
           el?.focus()
         })

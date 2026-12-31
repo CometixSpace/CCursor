@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import * as vscode from 'vscode'
 import { bumpRefreshSignal, pushPanelStateUpdate } from '../server'
 import { searchCatalog } from '../server/config/catalogStore'
-import { updateProviders } from '../server/config/providersStore'
+import { mergeProvidersByTargetIds, updateProviders } from '../server/config/providersStore'
 import { resetProviderInstanceCache } from '../server/handlers/llm/providerRuntime'
 import { renderHtml } from './components/layout'
 import { fetchRemoteModelsForProvider } from './remote-models'
@@ -132,7 +132,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           const targetIds = Array.isArray(msg.targetIds) ? msg.targetIds : undefined
           try {
             await updateProviders((draft) => {
-              draft.providers = next
+              draft.providers = mergeProvidersByTargetIds(draft.providers, next, targetIds)
             })
             resetProviderInstanceCache()
             bumpRefreshSignal()

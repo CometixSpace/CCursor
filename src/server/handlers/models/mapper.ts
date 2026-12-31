@@ -14,6 +14,7 @@
 import type { ProviderEntry, ProviderModel, ProviderType, ThinkingLevel } from '../../data/defaults'
 import { lookupModel } from '../../config/providersStore'
 import { logger } from '../../logger'
+import { stripVariantSuffix } from './modelId'
 import { resolveRequestedModelId } from './requestedModelId'
 
 export class ModelNotFoundError extends Error {
@@ -56,9 +57,10 @@ const UNSET_CONTEXT_LIMIT = 0
  */
 export function resolveModel(modelId: string): ResolvedModel {
   // 客户端占位名 ("default" / "auto" / 空) → providers.json 默认模型。
-  // 具体 id 原样查找, 不做前缀推断。
+  // 具体 id 原样查找; 若带回 Cursor variant 后缀 (`id[reasoning=high]`), 剥离后再查一次。
   const effectiveModelId = resolveRequestedModelId(modelId)
-  const hit = lookupModel(effectiveModelId)
+  const stripped = stripVariantSuffix(effectiveModelId)
+  const hit = lookupModel(effectiveModelId) ?? (stripped !== effectiveModelId ? lookupModel(stripped) : null)
   if (!hit) {
     logger.warn({ modelId, effectiveModelId }, '[MODEL] not found in providers.json — rejecting request')
     throw new ModelNotFoundError(modelId)

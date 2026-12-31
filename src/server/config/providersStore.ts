@@ -10,8 +10,9 @@
  * 写: tmp + rename, withSerial 串行化
  */
 import type { ProviderEntry, ProviderModel, ProvidersConfig } from '../data/defaults'
-import { existsSync, unwatchFile, watchFile } from 'node:fs'
+import { existsSync, statSync, unwatchFile, watchFile } from 'node:fs'
 import { DEFAULT_PROVIDERS } from '../data/defaults'
+import { normalizeAliases } from '../handlers/models/modelId'
 import { logger } from '../logger'
 import { readJsonOrNull, withSerial, writeJsonAtomic } from './atomic'
 import { getProvidersFilePath } from './paths'
@@ -27,9 +28,22 @@ function clone<T>(value: T): T {
 
 let cache: ProvidersConfig | null = null
 let reverseIndex: Map<string, ResolvedProviderModel> = new Map()
+let loadedStamp: string | null = null
+let loadedFromTest = false
+
+function readFileStamp(path: string): string | null {
+  try {
+    const st = statSync(path)
+    return `${st.mtimeMs}:${st.size}`
+  }
+  catch {
+    return null
+  }
+}
 
 function rebuildIndex(config: ProvidersConfig): Map<string, ResolvedProviderModel> {
   const idx = new Map<string, ResolvedProviderModel>()
+  // Pass 1: 主 model.id 始终优先 (跨 provider 重名 → first-wins + warn)
   for (const provider of config.providers) {
     if (!Array.isArray(provider.models))
       continue
@@ -49,7 +63,32 @@ function rebuildIndex(config: ProvidersConfig): Map<string, ResolvedProviderMode
       idx.set(model.id, { provider, model })
     }
   }
+  // Pass 2: 历史 aliases (永不覆盖主 model.id; 同 alias 冲突亦 first-wins)
+  for (const provider of config.providers) {
+    if (!Array.isArray(provider.models))
+      continue
+    for (const model of provider.models) {
+      if (!Array.isArray(model.aliases) || model.aliases.length === 0)
+        continue
+      for (const alias of model.aliases) {
+        if (!alias || idx.has(alias))
+          continue
+        idx.set(alias, { provider, model })
+      }
+    }
+  }
   return idx
+}
+
+function normalizeModel(m: ProviderModel): ProviderModel {
+  const aliases = normalizeAliases(m.aliases, m.id)
+  if (aliases)
+    return { ...m, aliases }
+  if ('aliases' in m) {
+    const { aliases: _drop, ...rest } = m
+    return rest
+  }
+  return m
 }
 
 function withFallback(loaded: Partial<ProvidersConfig> | null): ProvidersConfig {
@@ -63,20 +102,29 @@ function withFallback(loaded: Partial<ProvidersConfig> | null): ProvidersConfig 
       type: p.type,
       baseUrl: p.baseUrl ?? '',
       auth: p.auth ?? { kind: 'apiKey', value: '' },
-      models: Array.isArray(p.models) ? p.models : [],
+      models: Array.isArray(p.models) ? p.models.map(normalizeModel) : [],
       ...(p.proxyUrl ? { proxyUrl: p.proxyUrl } : {}),
       ...(p.headers && typeof p.headers === 'object' && Object.keys(p.headers).length > 0 ? { headers: p.headers } : {}),
     })),
   }
 }
 
-export function loadProviders(): ProvidersConfig {
-  if (cache)
-    return cache
-  const loaded = readJsonOrNull<Partial<ProvidersConfig>>(getProvidersFilePath())
+function ensureFresh(): void {
+  if (loadedFromTest)
+    return
+  const path = getProvidersFilePath()
+  const stamp = readFileStamp(path)
+  if (cache && stamp === loadedStamp)
+    return
+  const loaded = readJsonOrNull<Partial<ProvidersConfig>>(path)
   cache = withFallback(loaded)
   reverseIndex = rebuildIndex(cache)
-  return cache
+  loadedStamp = stamp
+}
+
+export function loadProviders(): ProvidersConfig {
+  ensureFresh()
+  return cache!
 }
 
 /**
@@ -89,10 +137,12 @@ export function loadProviders(): ProvidersConfig {
 export async function ensureProvidersFile(): Promise<ProvidersConfig> {
   const path = getProvidersFilePath()
   return withSerial(path, () => {
+    loadedFromTest = false
     const existing = readJsonOrNull<Partial<ProvidersConfig>>(path)
     if (existing && Array.isArray(existing.providers)) {
       cache = withFallback(existing)
       reverseIndex = rebuildIndex(cache)
+      loadedStamp = readFileStamp(path)
       return cache
     }
     // 文件物理存在但解析失败 → 不覆盖,用空默认值运行 (让用户修复文件)
@@ -100,6 +150,7 @@ export async function ensureProvidersFile(): Promise<ProvidersConfig> {
       logger.warn({ path }, '[CFG] providers.json exists but failed to parse — not overwriting, using empty defaults')
       cache = clone(DEFAULT_PROVIDERS)
       reverseIndex = rebuildIndex(cache)
+      loadedStamp = readFileStamp(path)
       return cache
     }
     // 文件真的不存在 → 写入种子
@@ -107,6 +158,7 @@ export async function ensureProvidersFile(): Promise<ProvidersConfig> {
     writeJsonAtomic(path, seed)
     cache = seed
     reverseIndex = rebuildIndex(cache)
+    loadedStamp = readFileStamp(path)
     logger.info({ path }, '[CFG] providers.json seeded with defaults')
     return cache
   })
@@ -115,25 +167,52 @@ export async function ensureProvidersFile(): Promise<ProvidersConfig> {
 export async function updateProviders(updater: (draft: ProvidersConfig) => void): Promise<ProvidersConfig> {
   const path = getProvidersFilePath()
   return withSerial(path, () => {
+    loadedFromTest = false
     const current = withFallback(readJsonOrNull<Partial<ProvidersConfig>>(path))
     updater(current)
+    current.providers = current.providers.map(p => ({
+      ...p,
+      models: Array.isArray(p.models) ? p.models.map(normalizeModel) : [],
+    }))
     writeJsonAtomic(path, current)
     cache = current
     reverseIndex = rebuildIndex(cache)
+    loadedStamp = readFileStamp(path)
     return cache
   })
 }
 
-/** 反向查找: modelId → {provider, model} */
+/**
+ * 局部合并指定 targetIds 的 Provider 到最新磁盘列表，防止多面板（Editor 侧边栏 + Agent Settings）
+ * 在同步间隙并发保存不同 Provider 时互相覆盖。
+ */
+export function mergeProvidersByTargetIds(
+  currentProviders: ProviderEntry[],
+  incomingProviders: ProviderEntry[],
+  targetIds?: string[],
+): ProviderEntry[] {
+  if (!Array.isArray(targetIds) || targetIds.length === 0)
+    return incomingProviders
+  const incomingById = new Map(incomingProviders.map(p => [p.id, p]))
+  const targetSet = new Set(targetIds)
+  const merged = currentProviders.map(p => (targetSet.has(p.id) && incomingById.has(p.id) ? incomingById.get(p.id)! : p))
+  const existingIds = new Set(currentProviders.map(p => p.id))
+  for (const id of targetIds) {
+    if (!existingIds.has(id) && incomingById.has(id))
+      merged.push(incomingById.get(id)!)
+  }
+  return merged
+}
+
+/** 反向查找: modelId (或历史 alias) → {provider, model} */
 export function lookupModel(modelId: string): ResolvedProviderModel | null {
-  if (!cache)
-    loadProviders()
+  ensureFresh()
   return reverseIndex.get(modelId) ?? null
 }
 
 /** 铺平所有 provider × model, 返回展示用的列表 */
 export function flattenModels(): ResolvedProviderModel[] {
-  const config = cache ?? loadProviders()
+  const config = loadProviders()
   const out: ResolvedProviderModel[] = []
   for (const provider of config.providers) {
     for (const model of provider.models) {
@@ -147,7 +226,7 @@ export function flattenModels(): ResolvedProviderModel[] {
 }
 
 export function getProvider(providerId: string): ProviderEntry | null {
-  const config = cache ?? loadProviders()
+  const config = loadProviders()
   return config.providers.find(p => p.id === providerId) ?? null
 }
 
@@ -155,12 +234,16 @@ export function getProvider(providerId: string): ProviderEntry | null {
 export function resetProvidersCacheForTests(): void {
   cache = null
   reverseIndex = new Map()
+  loadedStamp = null
+  loadedFromTest = false
 }
 
 /** 测试用: 直接注入 in-memory providers, 跳过磁盘读写 */
 export function setProvidersForTests(config: ProvidersConfig): void {
-  cache = clone(config)
+  loadedFromTest = true
+  cache = withFallback(clone(config))
   reverseIndex = rebuildIndex(cache)
+  loadedStamp = null
 }
 
 // ── 文件监听: 外部变更 (其他实例 / 手动编辑) 自动重载 ──
@@ -180,9 +263,12 @@ export function onProvidersChange(fn: ProvidersChangeListener): () => void {
 }
 
 function reloadFromDisk() {
-  const loaded = readJsonOrNull<Partial<ProvidersConfig>>(getProvidersFilePath())
+  loadedFromTest = false
+  const path = getProvidersFilePath()
+  const loaded = readJsonOrNull<Partial<ProvidersConfig>>(path)
   cache = withFallback(loaded)
   reverseIndex = rebuildIndex(cache)
+  loadedStamp = readFileStamp(path)
 }
 
 /** 启动 providers.json 文件监听 */

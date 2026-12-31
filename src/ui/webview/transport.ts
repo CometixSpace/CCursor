@@ -65,7 +65,9 @@ export function createPanelTransport(onMessage: (msg: any) => void): PanelTransp
     return {
       isEmbedded: false,
       post(type: string, payload?: Record<string, any>) {
-        vscode.postMessage({ type, ...payload })
+        // 统一深脱壳 Alpine Proxy，确保 MessagePort structuredClone 永不抛出 DataCloneError
+        const msg = payload ? JSON.parse(JSON.stringify({ type, ...payload })) : { type }
+        vscode.postMessage(msg)
       },
     }
   }

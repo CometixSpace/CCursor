@@ -19,7 +19,7 @@ import { renderHtml } from '../ui/components/layout'
 import { fetchRemoteModelsForProvider } from '../ui/remote-models'
 import { searchCatalog } from './config/catalogStore'
 import { getProvidersFilePath } from './config/paths'
-import { loadProviders, updateProviders } from './config/providersStore'
+import { loadProviders, mergeProvidersByTargetIds, updateProviders } from './config/providersStore'
 import { getByokMode } from './config/routesStore'
 import { getWebTools, updateWebTools } from './config/searchConfigStore'
 import { resetProviderInstanceCache } from './handlers/llm/providerRuntime'
@@ -167,7 +167,7 @@ export function registerPanelRoutes(server: FastifyInstance<any, any, any, any>,
     }
     try {
       await updateProviders((draft) => {
-        draft.providers = body.providers!
+        draft.providers = mergeProvidersByTargetIds(draft.providers, body.providers!, body.targetIds)
       })
       resetProviderInstanceCache()
       deps.bumpRefreshSignal()

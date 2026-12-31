@@ -3,7 +3,7 @@ export function Autocomplete() {
   return (
     <div
       class="autocomplete-list"
-      x-show="$store.app.ac && $store.app.ac.pid === p.id && $store.app.ac.mid === m.id"
+      x-show="$store.app.ac && $store.app.ac.pid === p.id && $store.app.ac.mid === (m._rowKey || m.id)"
       x-cloak
     >
       <div class="ac-loading" x-show="$store.app.ac?.loading">
@@ -19,7 +19,7 @@ export function Autocomplete() {
         <div
           class="autocomplete-item"
           x-bind:class="{ 'selected': i === $store.app.ac?.selected }"
-          {...{ 'x-on:mousedown.prevent': '$store.app.applyCatalogEntry(p.id, m.id, r)' }}
+          {...{ 'x-on:mousedown.prevent': '$store.app.applyCatalogEntry(p.id, m._rowKey || m.id, r)' }}
         >
           <div class="ac-name">
             <span x-text="r.name"></span>

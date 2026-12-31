@@ -152,6 +152,8 @@ export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'm
 
 export interface ProviderModel {
   id: string
+  /** 历史模型 ID 别名 (如旧随机 model-xxxxxx 或改名前的 ID)，仅用于反向索引与客户端 idAliases 映射 */
+  aliases?: string[]
   apiModel: string
   displayName: string
   thinking: boolean
