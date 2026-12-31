@@ -20,10 +20,11 @@
  *   未完成 → byokMode: 0 (OFF), 允许用户先完成登录/引导再手动开启 BYOK。
  *   已登录且引导完成 → byokMode: 1 (ON), 直接进入 BYOK 模式。
  */
-import { existsSync, mkdirSync, writeFileSync, copyFileSync, readFileSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, renameSync, unlinkSync } from 'fs';
 import { execFileSync } from 'child_process';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { homedir } from 'os';
+import { fileURLToPath } from 'url';
 import {
   MODELS_CATALOG_FILE_NAME,
   PROVIDERS_FILE_NAME,
@@ -128,11 +129,21 @@ function release(filename, content, log, { force = false } = {}) {
 
 // 打包后 __dirname 指向 cli.cjs 所在目录 (installer/dist/),
 // 与之同级存放 models-catalog.json (esbuild.js 构建时复制)。
-// 开发模式从 src/ 直接跑时 fallback 到 src/../assets/
+// 开发模式从 src/ 以 ESM 直接跑时 fallback 到 import.meta.url → src/../assets/
+function getScriptDir() {
+  if (typeof __dirname === 'string') return __dirname;
+  try {
+    return dirname(fileURLToPath(import.meta.url));
+  } catch {
+    return process.cwd();
+  }
+}
+
 function resolveAssetPath(filename) {
+  const dir = getScriptDir();
   const candidates = [
-    join(__dirname, filename),                  // bundled: dist/<file>
-    join(__dirname, '..', 'assets', filename),  // dev: src/../assets/<file>
+    join(dir, filename),                  // bundled: dist/<file>
+    join(dir, '..', 'assets', filename),  // dev: src/../assets/<file>
   ];
   for (const p of candidates) {
     if (existsSync(p)) return p;
@@ -140,9 +151,33 @@ function resolveAssetPath(filename) {
   return null;
 }
 
+function countCatalogModels(buf) {
+  try {
+    const raw = JSON.parse(buf.toString('utf-8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    let providers = 0;
+    let models = 0;
+    for (const prov of Object.values(raw)) {
+      if (!prov || typeof prov !== 'object' || !prov.models || typeof prov.models !== 'object') continue;
+      let provModels = 0;
+      for (const m of Object.values(prov.models)) {
+        if (m && typeof m === 'object' && typeof m.limit?.context === 'number') provModels++;
+      }
+      if (provModels > 0) {
+        providers++;
+        models += provModels;
+      }
+    }
+    return { providers, models };
+  } catch {
+    return null;
+  }
+}
+
 function copyAsset(filename, log, { force = false } = {}) {
   const dest = join(CCURSOR_DIR, filename);
-  if (!force && existsSync(dest)) {
+  const existed = existsSync(dest);
+  if (!force && existed) {
     log?.(`  ${filename} already exists, keep`);
     return false;
   }
@@ -151,11 +186,53 @@ function copyAsset(filename, log, { force = false } = {}) {
     log?.(`  ${filename} asset not bundled, skip`);
     return false;
   }
-  const existed = existsSync(dest);
-  copyFileSync(src, dest);
-  const size = (readFileSync(dest).length / 1024).toFixed(1);
-  log?.(`  ${filename} ${existed ? 'updated' : 'released'} (${size} KB)`);
+  const srcBuf = readFileSync(src);
+  const size = (srcBuf.length / 1024).toFixed(1);
+  const nextStats = filename === MODELS_CATALOG_FILE_NAME ? countCatalogModels(srcBuf) : null;
+
+  let prevStats = null;
+  if (existed) {
+    try {
+      const destBuf = readFileSync(dest);
+      if (destBuf.equals(srcBuf)) {
+        const meta = nextStats ? `${nextStats.providers} providers / ${nextStats.models} models, ` : '';
+        log?.(`  ${filename} already up to date (${meta}${size} KB)`);
+        return false;
+      }
+      if (filename === MODELS_CATALOG_FILE_NAME) prevStats = countCatalogModels(destBuf);
+    } catch {
+      // 目标文件不可读时直接覆盖修复
+    }
+  }
+
+  // 原子替换 (tmp + rename), 避免正在运行的 Cursor 读到写到一半的 JSON
+  const tmp = `${dest}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    copyFileSync(src, tmp);
+    renameSync(tmp, dest);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch {}
+    throw e;
+  }
+
+  if (nextStats) {
+    const detail = prevStats
+      ? `${prevStats.providers}/${prevStats.models} → ${nextStats.providers}/${nextStats.models} models, ${size} KB`
+      : `${nextStats.providers} providers / ${nextStats.models} models, ${size} KB`;
+    log?.(`  ${filename} ${existed ? 'updated' : 'released'} (${detail})`);
+  } else {
+    log?.(`  ${filename} ${existed ? 'updated' : 'released'} (${size} KB)`);
+  }
   return true;
+}
+
+/**
+ * 单独同步内置 models-catalog.json 到 ~/.ccursor/ (原子覆盖替换)。
+ * 供已安装状态下重跑 `ccursor install` 时也能拿到新版安装包自带的模型库。
+ */
+export function syncBundledCatalog(log) {
+  mkdirSync(CCURSOR_DIR, { recursive: true });
+  return copyAsset(MODELS_CATALOG_FILE_NAME, log, { force: true });
 }
 
 export function releaseDefaults(log) {
