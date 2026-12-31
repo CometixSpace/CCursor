@@ -17,8 +17,10 @@ import {
 // V4: 可选拦截 globalThis.fetch (interceptFetch) — molten engine 的账户 REST (Hn -> fetch:
 //     /auth/full_stripe_profile、/auth/has_valid_payment_method 等) 走 undici, 不经 node:http.request,
 //     http/https.request 白名单路由拦不到; 只有 molten engine 开启该选项。
-export const HTTP11_ROUTER_VERSION_MARKER = '__byokHttp11RouterV4';
-export const HTTP11_ROUTER_SOURCE_MARKER = 'BYOK-HTTP11-ROUTER-V4';
+// V5: 新增 globalThis.__byokOnRoutesChange(listener) 供同进程内的 AiConnectTransportHandler
+//     在 routes.json 切换 BYOK ON/OFF 时立即重建 transport (消除 10 分钟 HTTP/2 盲区, 见 agent-http1-guard.js)
+export const HTTP11_ROUTER_VERSION_MARKER = '__byokHttp11RouterV5';
+export const HTTP11_ROUTER_SOURCE_MARKER = 'BYOK-HTTP11-ROUTER-V5';
 
 // 任意版本的路由块 (含当前版本): /* BYOK-HTTP11-ROUTER-Vn */ ... /* BYOK-HTTP11-ROUTER-Vn-END */
 const ROUTER_BLOCK_RE = /\/\* (BYOK-HTTP11-ROUTER-V\d+) \*\/[\s\S]*?\/\* \1-END \*\/\n?/g;
@@ -98,13 +100,17 @@ export function buildNodeHttp11RouterPayload({ guardMarker, processLabel, shared
       else{svcSet.add(rule);ruleCount++;}}
     return{host:host,port:port,base:baseUrl(host,port),svcSet:svcSet,methodSet:methodSet,restSet:restSet,ruleCount:ruleCount,restCount:restCount,stamp:stamp};
   }catch(e){return emptyState();}}
-  function applyState(event){state=loadConfig();console.log("[BYOK] "+PROCESS_LABEL+" "+event+" -> "+state.base+" (ConnectRPC="+state.ruleCount+", REST="+state.restCount+")");}
-  applyState("routes loaded");
+  var _routeListeners=new Set();
+  globalThis.__byokOnRoutesChange=function(fn){if(typeof fn==="function")_routeListeners.add(fn);return{dispose:function(){_routeListeners.delete(fn);}};};
+  function hasRunSseRule(st){return st.methodSet.has("agent.v1.AgentService/RunSSE")||st.svcSet.has("agent.v1.AgentService");}
+  function notifyRouteChange(prevOn,nextOn){if(prevOn===nextOn||_routeListeners.size===0)return;console.log("[BYOK] "+PROCESS_LABEL+" RunSSE routing changed ("+(prevOn?"ON":"OFF")+" -> "+(nextOn?"ON":"OFF")+"), notifying "+_routeListeners.size+" listener(s)");var list=Array.from(_routeListeners);for(var i=0;i<list.length;i++){try{list[i](nextOn);}catch(e){}}}
+  function applyState(event,notify){var prevOn=hasRunSseRule(state);state=loadConfig();var nextOn=hasRunSseRule(state);console.log("[BYOK] "+PROCESS_LABEL+" "+event+" -> "+state.base+" (ConnectRPC="+state.ruleCount+", REST="+state.restCount+")");if(notify)notifyRouteChange(prevOn,nextOn);}
+  applyState("routes loaded",false);
   // 按需刷新: 每次路由判定前比对 routes.json 的 mtime+size, 变化即重载。
-  // watchFile 轮询间隔 2s, 而 BYOK 切换后 0.5s 就推送刷新信号 —— 仅靠轮询会让切换后的首批请求用旧规则
+  // watchFile 轮询间隔 1s, 而 BYOK 切换后 0.5s 就推送刷新信号 —— 仅靠轮询会让切换后的首批请求用旧规则
   // (IDE 窗口切换后短暂拿到错误模型列表)。routesStore 以 tmp+rename 原子写入, 不会读到半截文件。
-  function ensureFresh(){try{if(fileStamp()!==state.stamp)applyState("routes reloaded (on request)");}catch(e){}}
-  try{_fs.watchFile(ROUTES_PATH,{interval:2000,persistent:false},function(){applyState("routes reloaded");});}catch(e){console.warn("[BYOK] "+PROCESS_LABEL+" watchFile failed: "+e.message);}
+  function ensureFresh(){try{if(fileStamp()!==state.stamp)applyState("routes reloaded (on request)",true);}catch(e){}}
+  try{_fs.watchFile(ROUTES_PATH,{interval:1000,persistent:false},function(){applyState("routes reloaded",true);});}catch(e){console.warn("[BYOK] "+PROCESS_LABEL+" watchFile failed: "+e.message);}
   function normalizeHost(host){return String(host||"").trim().replace(/^\\[|\\]$/g,"").toLowerCase();}
   function isCursorApiHost(host){host=normalizeHost(host);return/(^|\\.)api[234]\\.cursor\\.sh$|(^|\\.)api5\\.cursor\\.sh$|(^|\\.)gcpp\\.cursor\\.sh$|^api\\.playground\\.cursor\\.sh$/.test(host);}
   function pathOnly(pathname){pathname=String(pathname||"");var hash=pathname.indexOf("#");if(hash!==-1)pathname=pathname.slice(0,hash);var query=pathname.indexOf("?");return query===-1?pathname:pathname.slice(0,query);}
@@ -142,6 +148,7 @@ export function isNodeHttp11RouterPatched(source, guardMarker, { requireFetch = 
   const ok = head.includes(`/* ${HTTP11_ROUTER_SOURCE_MARKER} */`)
     && head.includes(HTTP11_ROUTER_VERSION_MARKER)
     && head.includes(guardMarker)
+    && head.includes('__byokOnRoutesChange')
     && head.includes('_http.request=interceptRequest(false)')
     && head.includes('_https.request=interceptRequest(true)')
     && head.includes('_module.syncBuiltinESMExports');

@@ -114,6 +114,11 @@ export async function status() {
         ? ok('Legacy Agent WebSocket bypass disabled')
         : fail('Legacy Agent WebSocket bypass is active'));
     }
+    if (alwaysLocal.http1Required) {
+      console.log(alwaysLocal.http1Guarded
+        ? ok('Legacy Agent HTTP/1.1 dynamic guard active')
+        : fail('Legacy Agent HTTP/1.1 dynamic guard missing'));
+    }
   }
   else {
     console.log(na('cursor-always-local not found'));
@@ -145,14 +150,18 @@ export async function status() {
     else {
       console.log(na('Agent Host WebSocket transport not present (3.13–3.15)'));
     }
+    console.log(agentHost.http1Guarded
+      ? ok('Agent Host HTTP/1.1 dynamic guard active')
+      : fail('Agent Host HTTP/1.1 dynamic guard missing'));
     if (agentHost.daemonPresent) {
       if (agentHost.daemonPatched) {
-        console.log(ok('Agent Host daemon (daemon.cjs) router/WS/turn-route active'));
+        console.log(ok('Agent Host daemon (daemon.cjs) router/WS/HTTP1.1/turn-route active'));
       }
       else {
         const missing = [];
         if (!agentHost.daemonRouter) missing.push('router');
         if (!agentHost.daemonWebsocketDisabled) missing.push('WS');
+        if (!agentHost.daemonHttp1Guarded) missing.push('HTTP1.1');
         if (!agentHost.daemonTurnRoute) missing.push('turn-route');
         const detail = missing.length > 0 ? missing.join('/') : 'fingerprint';
         console.log(fail(`Agent Host daemon (daemon.cjs) patch incomplete (missing: ${detail})`));
