@@ -1325,6 +1325,27 @@ export const styles = /* css */ `
     text-align: center;
     font-size: 11px;
     color: var(--ui-muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .ac-refresh-link {
+    background: transparent;
+    border: none;
+    padding: 2px 6px;
+    height: auto;
+    font-size: 10.5px;
+    color: var(--vscode-textLink-foreground, var(--ui-accent));
+    border-radius: var(--ui-radius-xs);
+  }
+  .ac-refresh-link:hover:not(:disabled) {
+    background: var(--ui-surface-hover);
+    text-decoration: underline;
+  }
+  .ac-refresh-link:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
   .autocomplete-item {
     padding: 6px 8px;
@@ -1584,12 +1605,61 @@ export const styles = /* css */ `
   }
 
   /* ── 9. Footer, Modal (Flex Scrollable), Web Tools & Toasts ── */
+  .footer-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--ui-border-soft);
+  }
+  .footer-catalog-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 28px;
+    padding: 3px 6px 3px 8px;
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface-sub);
+    border: 1px solid var(--ui-border-soft);
+  }
+  .footer-catalog-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    color: var(--ui-muted);
+    font-size: 11px;
+  }
+  .footer-catalog-label {
+    color: var(--vscode-foreground);
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+  .footer-catalog-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    color: var(--ui-muted);
+    opacity: 0.88;
+  }
+  .footer-catalog-btn {
+    flex-shrink: 0;
+  }
+  .footer-catalog-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .icon-spin {
+    animation: ac-spin 0.85s linear infinite;
+  }
   .footer {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding-top: 6px;
-    border-top: 1px solid var(--ui-border-soft);
   }
   .footer-link {
     flex: 1;

@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as vscode from 'vscode'
 import { bumpRefreshSignal, pushPanelStateUpdate } from '../server'
-import { searchCatalog } from '../server/config/catalogStore'
+import { refreshCatalogFromRemote, searchCatalog } from '../server/config/catalogStore'
 import { mergeProvidersByTargetIds, updateProviders } from '../server/config/providersStore'
 import { resetProviderInstanceCache } from '../server/handlers/llm/providerRuntime'
 import { renderHtml } from './components/layout'
@@ -94,6 +94,19 @@ export class PanelProvider implements vscode.WebviewViewProvider {
             type: 'catalogResults',
             requestId: msg.requestId,
             results,
+          })
+          break
+        }
+        case 'refreshCatalog': {
+          const outcome = await refreshCatalogFromRemote()
+          if (outcome.ok)
+            pushPanelStateUpdate()
+          const state = await refreshState()
+          this.postState()
+          this.view?.webview.postMessage({
+            type: 'refreshCatalogResult',
+            ...outcome,
+            state,
           })
           break
         }

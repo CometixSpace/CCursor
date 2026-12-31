@@ -134,3 +134,22 @@ export function IconFile(props: IconProps) {
     </Svg>
   )
 }
+
+export function IconDatabase(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <ellipse cx="8" cy="4.2" rx="4.8" ry="1.8" />
+      <path d="M3.2 4.2v7.6c0 1 2.15 1.8 4.8 1.8s4.8-.8 4.8-1.8V4.2" />
+      <path d="M3.2 8c0 1 2.15 1.8 4.8 1.8s4.8-.8 4.8-1.8" />
+    </Svg>
+  )
+}
+
+export function IconRefresh(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M13 8a5 5 0 1 1-1.35-3.42" />
+      <path d="M13 2.8v2.7h-2.7" />
+    </Svg>
+  )
+}

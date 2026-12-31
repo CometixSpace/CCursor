@@ -175,6 +175,37 @@ export function initApp(Alpine: AlpineType) {
       s.ac.results = msg.results || []
       s.ac.selected = 0
     }
+    else if (msg?.type === 'refreshCatalogResult') {
+      s.catalogRefreshing = false
+      if (msg.state) {
+        const prevProviders = s.state?.providers || []
+        s.state = {
+          ...msg.state,
+          providers: hydrateProvidersList(msg.state?.providers, prevProviders, s.drafts),
+        }
+      }
+      else if (msg.meta && s.state) {
+        s.state = { ...s.state, catalog: msg.meta }
+      }
+      if (!msg.ok) {
+        s.toast(`Catalog update failed: ${msg.error || 'unknown error'}`, 'error', 6000)
+      }
+      else {
+        const count = Number(msg.meta?.modelCount || 0).toLocaleString()
+        const providers = Number(msg.meta?.providerCount || 0)
+        const delta = Number(msg.deltaModels || 0)
+        const deltaLabel = delta > 0 ? ` (+${delta})` : delta < 0 ? ` (${delta})` : ''
+        s.toast(`Catalog updated: ${count} models · ${providers} providers${deltaLabel}`, 'info', 3500)
+        // 若自动补全浮层正展开，立即用新模型库重搜当前关键字
+        if (s.ac) {
+          const { pid, mid, query } = s.ac
+          const providerType = s.getDraft(pid)?.type
+          const reqId = ++s.acReqId
+          s.ac = { pid, mid, query: query ?? '', loading: true, results: [], selected: 0, reqId }
+          s.post('searchCatalog', { query: query ?? '', providerType, requestId: reqId })
+        }
+      }
+    }
     else if (msg?.type === 'toast') {
       s.toast(msg.text, msg.level || 'info', msg.duration ?? 4000)
     }
@@ -224,9 +255,10 @@ export function initApp(Alpine: AlpineType) {
     toasts: [] as ToastItem[],
     _toastId: 0,
 
-    // ── Catalog Autocomplete ──
+    // ── Catalog Autocomplete & Refresh ──
     ac: null as AutocompleteState | null,
     acReqId: 0,
+    catalogRefreshing: false,
 
     // ── 派生视图 ──
     get providers(): ProviderDraft[] {
@@ -257,6 +289,32 @@ export function initApp(Alpine: AlpineType) {
       if (s.serverIssue === 'port_occupied')
         return `Port :${s.port} occupied`
       return 'Server offline'
+    },
+
+    get catalogSummary(): string {
+      const cat = this.state?.catalog
+      if (!cat || !cat.available || !cat.modelCount)
+        return 'Not loaded'
+      const count = `${Number(cat.modelCount).toLocaleString()} models`
+      if (!cat.updatedAt)
+        return count
+      const d = new Date(cat.updatedAt)
+      if (Number.isNaN(d.getTime()))
+        return count
+      const now = new Date()
+      const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+      const dateStr = sameDay
+        ? 'Today'
+        : `${d.getMonth() + 1}/${d.getDate()}`
+      return `${count} · ${dateStr}`
+    },
+
+    get catalogTooltip(): string {
+      const cat = this.state?.catalog
+      if (!cat || !cat.available)
+        return 'Model catalog (models-catalog.json) is not loaded yet. Click Update to fetch from models.dev.'
+      const updated = cat.updatedAt ? new Date(cat.updatedAt).toLocaleString() : 'unknown'
+      return `${cat.modelCount.toLocaleString()} models across ${cat.providerCount} providers\nUpdated: ${updated}\nSource: models.dev\nFile: ${cat.filePath}`
     },
 
     get serverStatusKind(): 'online' | 'warn' | 'offline' {
@@ -1231,7 +1289,14 @@ export function initApp(Alpine: AlpineType) {
         this.saveProvider(anyDirty[0])
     },
 
-    // ── Catalog Autocomplete ──
+    // ── Catalog Autocomplete & Refresh ──
+    refreshCatalog() {
+      if (this.catalogRefreshing)
+        return
+      this.catalogRefreshing = true
+      this.post('refreshCatalog')
+    },
+
     searchCatalog(pid: string, mid: string, query: string) {
       if (acTimer)
         clearTimeout(acTimer)
@@ -1241,8 +1306,9 @@ export function initApp(Alpine: AlpineType) {
       const providerType = this.getDraft(pid).type
       acTimer = setTimeout(() => {
         const reqId = ++this.acReqId
-        this.ac = { pid, mid, loading: true, results: [], selected: 0, reqId }
-        this.post('searchCatalog', { query: q.length >= 2 ? q : '', providerType, requestId: reqId })
+        const effectiveQuery = q.length >= 2 ? q : ''
+        this.ac = { pid, mid, query: effectiveQuery, loading: true, results: [], selected: 0, reqId }
+        this.post('searchCatalog', { query: effectiveQuery, providerType, requestId: reqId })
       }, 120)
     },
 
@@ -1254,7 +1320,7 @@ export function initApp(Alpine: AlpineType) {
       const q = (inputEl?.value ?? '').trim()
       const providerType = this.getDraft(pid).type
       const reqId = ++this.acReqId
-      this.ac = { pid, mid, loading: true, results: [], selected: 0, reqId }
+      this.ac = { pid, mid, query: q, loading: true, results: [], selected: 0, reqId }
       this.post('searchCatalog', { query: q, providerType, requestId: reqId })
       inputEl?.focus()
     },

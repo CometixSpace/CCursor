@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { version as EXTENSION_VERSION } from '../../package.json'
 import { renderHtml } from '../ui/components/layout'
 import { fetchRemoteModelsForProvider } from '../ui/remote-models'
-import { searchCatalog } from './config/catalogStore'
+import { getCatalogMeta, refreshCatalogFromRemote, searchCatalog } from './config/catalogStore'
 import { getProvidersFilePath } from './config/paths'
 import { loadProviders, mergeProvidersByTargetIds, updateProviders } from './config/providersStore'
 import { getByokMode } from './config/routesStore'
@@ -74,6 +74,7 @@ function buildPanelState(host: string, port: number) {
     byokMode: getByokMode(),
     providers: loadProviders().providers,
     webTools: getWebTools(),
+    catalog: getCatalogMeta(),
     version: EXTENSION_VERSION,
     fileLogEnabled: false,
     logFilePath: '',
@@ -216,6 +217,18 @@ export function registerPanelRoutes(server: FastifyInstance<any, any, any, any>,
     const query = typeof q?.q === 'string' ? q.q : ''
     const providerType = typeof q?.providerType === 'string' ? q.providerType as ProviderType : undefined
     return { results: searchCatalog(query, 30, providerType) }
+  })
+
+  server.post('/byok/panel/api/catalog/refresh', async (req, reply) => {
+    if (!verifyPanelApi(req, reply))
+      return
+    const outcome = await refreshCatalogFromRemote()
+    if (outcome.ok)
+      deps.pushPanelStateUpdate()
+    return {
+      ...outcome,
+      state: buildPanelState(deps.host, deps.port),
+    }
   })
 
   server.post('/byok/panel/api/remote-models', async (req, reply) => {

@@ -1,5 +1,5 @@
 /**
- * models-catalog.json —— 只读的上游模型清单快照 (安装器从 models.dev 抓取)
+ * models-catalog.json —— 上游模型清单快照 (来源: https://models.dev/api.json)
  *
  * 用途: 面板"添加模型"时给出模糊搜索补全 + 默认值预填,
  *       特别是 contextTokenLimit 这种查官方文档才知道的数字。
@@ -15,16 +15,23 @@
  *   }
  *
  * 设计:
- *   - 懒加载 + 进程内缓存,面板不在用时零开销
- *   - 扁平化 + 按 id 去重 (first-wins, 跨 provider 同模型参数一致)
- *   - 模糊搜索走 fuse.js,只索引 id + name —— 符合用户"按模型名找"的直觉
- *   - 文件 1.7MB / 4000+ 模型, 全量推给 webview 太重 → 只推搜索结果
+ *   - 懒加载 + 进程内缓存 + statSync(mtimeMs:size) 轻量热重载
+ *     (安装器覆盖、跨窗口更新或用户点击 UI 更新按钮后立即生效，无需重启 Cursor)
+ *   - 模糊搜索走 fuse.js, 只索引 id + name —— 符合用户"按模型名找"的直觉
+ *   - 支持用户主动从 models.dev 在线拉取最新快照，经结构校验后原子落盘替换
  */
 import type { ProviderType } from '../data/defaults'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import Fuse from 'fuse.js'
+import { createProxiedFetch } from '../handlers/llm/proxyFetch'
 import { logger } from '../logger'
 import { getModelsCatalogFilePath } from './paths'
+
+export const MODELS_CATALOG_REMOTE_URL = 'https://models.dev/api.json'
+const CATALOG_MIN_PROVIDERS = 5
+const CATALOG_MIN_MODELS = 50
+const DEFAULT_REFRESH_TIMEOUT_MS = 30_000
 
 export interface CatalogEntry {
   /** 上游 provider key, e.g. "anthropic", "openai", "moark" */
@@ -49,6 +56,26 @@ export interface CatalogEntry {
   releaseDate?: string
 }
 
+export interface CatalogMeta {
+  available: boolean
+  providerCount: number
+  modelCount: number
+  /** 文件最后修改时间戳 (ms)，文件不存在时为 null */
+  updatedAt: number | null
+  filePath: string
+}
+
+export type CatalogRefreshResult
+  = | { ok: true, meta: CatalogMeta, prevModelCount: number, deltaModels: number }
+    | { ok: false, error: string, meta: CatalogMeta }
+
+export interface RefreshCatalogOptions {
+  url?: string
+  fetchImpl?: typeof globalThis.fetch
+  timeoutMs?: number
+  proxyUrl?: string
+}
+
 interface CatalogRaw {
   [providerKey: string]: {
     id?: string
@@ -69,7 +96,12 @@ interface CatalogRaw {
 
 let cache: CatalogEntry[] | null = null
 let fuse: Fuse<CatalogEntry> | null = null
-let loadAttempted = false
+let loadedStatKey: string | null = null
+let cachedProviderCount = 0
+let cachedUpdatedAt: number | null = null
+let loadedFromTest = false
+let unavailableWarnedKey: string | null = null
+let inFlightRefresh: Promise<CatalogRefreshResult> | null = null
 
 function buildFuse(entries: CatalogEntry[]): Fuse<CatalogEntry> {
   return new Fuse(entries, {
@@ -84,23 +116,26 @@ function buildFuse(entries: CatalogEntry[]): Fuse<CatalogEntry> {
   })
 }
 
-function flatten(raw: CatalogRaw): CatalogEntry[] {
+function flattenWithStats(raw: CatalogRaw): { entries: CatalogEntry[], providerCount: number } {
   // 不做 id 去重 —— 不同聚合商对同一模型的 contextLimit 可能不一致 (catalog 未清理),
   // 全部保留让用户自己挑正确的来源。
   const out: CatalogEntry[] = []
+  let providerCount = 0
   for (const [providerKey, prov] of Object.entries(raw)) {
     if (!prov || typeof prov !== 'object')
       continue
     const providerName = prov.name || providerKey
     const models = prov.models
-    if (!models)
+    if (!models || typeof models !== 'object')
       continue
+    let provModels = 0
     for (const [modelId, m] of Object.entries(models)) {
       if (!m || typeof m !== 'object')
         continue
       const ctx = m.limit?.context
       if (typeof ctx !== 'number')
         continue // 只保留有 context 的条目,否则预填意义不大
+      provModels++
       out.push({
         providerKey,
         providerName,
@@ -114,32 +149,200 @@ function flatten(raw: CatalogRaw): CatalogEntry[] {
         releaseDate: typeof m.release_date === 'string' ? m.release_date : undefined,
       })
     }
+    if (provModels > 0)
+      providerCount++
   }
-  return out
+  return { entries: out, providerCount }
 }
 
 function loadCatalog(): CatalogEntry[] {
-  if (cache)
+  if (loadedFromTest && cache)
     return cache
-  if (loadAttempted)
-    return []
-  loadAttempted = true
+
+  const path = getModelsCatalogFilePath()
+  let statKey: string
+  let mtimeMs: number
   try {
-    const path = getModelsCatalogFilePath()
+    const st = statSync(path)
+    mtimeMs = Math.round(st.mtimeMs)
+    statKey = `${st.mtimeMs}:${st.size}`
+  }
+  catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (unavailableWarnedKey !== `missing:${path}`) {
+      unavailableWarnedKey = `missing:${path}`
+      logger.warn({ err: msg }, '[CFG] models catalog unavailable (autocomplete disabled)')
+    }
+    cache = []
+    fuse = buildFuse(cache)
+    loadedStatKey = null
+    cachedProviderCount = 0
+    cachedUpdatedAt = null
+    return cache
+  }
+
+  if (cache && loadedStatKey === statKey)
+    return cache
+
+  try {
     const raw = readFileSync(path, 'utf-8')
     const parsed = JSON.parse(raw) as CatalogRaw
-    cache = flatten(parsed)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new Error('catalog JSON root must be an object')
+    const { entries, providerCount } = flattenWithStats(parsed)
+    cache = entries
     fuse = buildFuse(cache)
-    logger.info({ count: cache.length }, '[CFG] models catalog loaded')
+    loadedStatKey = statKey
+    cachedProviderCount = providerCount
+    cachedUpdatedAt = mtimeMs
+    unavailableWarnedKey = null
+    logger.info({ providers: providerCount, count: cache.length }, '[CFG] models catalog loaded')
     return cache
   }
   catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    logger.warn({ err: msg }, '[CFG] models catalog unavailable (autocomplete disabled)')
+    if (unavailableWarnedKey !== `parse:${statKey}`) {
+      unavailableWarnedKey = `parse:${statKey}`
+      logger.warn({ err: msg }, '[CFG] models catalog unreadable (autocomplete disabled)')
+    }
     cache = []
     fuse = buildFuse(cache)
+    loadedStatKey = statKey
+    cachedProviderCount = 0
+    cachedUpdatedAt = mtimeMs
     return cache
   }
+}
+
+export function getCatalogMeta(): CatalogMeta {
+  const entries = loadCatalog()
+  return {
+    available: entries.length > 0,
+    providerCount: cachedProviderCount,
+    modelCount: entries.length,
+    updatedAt: cachedUpdatedAt,
+    filePath: getModelsCatalogFilePath(),
+  }
+}
+
+function resolveEnvProxyUrl(): string | undefined {
+  const raw = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy
+  return raw?.trim() || undefined
+}
+
+async function doRefreshCatalogFromRemote(options?: RefreshCatalogOptions): Promise<CatalogRefreshResult> {
+  const prevModelCount = loadCatalog().length
+  const url = options?.url || MODELS_CATALOG_REMOTE_URL
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS
+  const proxyUrl = options?.proxyUrl ?? resolveEnvProxyUrl()
+  const fetchFn = options?.fetchImpl ?? (proxyUrl ? createProxiedFetch(proxyUrl) : globalThis.fetch)
+
+  try {
+    const resp = await fetchFn(url, {
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'CursorPlus-BYOK',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => '')
+      throw new Error(`HTTP ${resp.status} ${resp.statusText}${body ? `: ${body.slice(0, 140)}` : ''}`)
+    }
+
+    const text = await resp.text()
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    }
+    catch (e) {
+      throw new Error(`Invalid JSON from catalog source: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new Error('Invalid catalog format: root JSON must be an object')
+
+    const { entries, providerCount } = flattenWithStats(parsed as CatalogRaw)
+    if (providerCount < CATALOG_MIN_PROVIDERS || entries.length < CATALOG_MIN_MODELS) {
+      throw new Error(
+        `Catalog payload too small (${providerCount} providers / ${entries.length} models), refusing to overwrite local database`,
+      )
+    }
+
+    const dest = getModelsCatalogFilePath()
+    mkdirSync(dirname(dest), { recursive: true })
+    const tmp = `${dest}.tmp.${process.pid}.${Date.now()}`
+    try {
+      writeFileSync(tmp, text, 'utf-8')
+      renameSync(tmp, dest)
+    }
+    catch (e) {
+      try {
+        unlinkSync(tmp)
+      }
+      catch { /* ignore cleanup error */ }
+      throw e
+    }
+
+    // 刷新内存缓存与 stat 指纹
+    let nextStatKey: string | null = null
+    let nextUpdatedAt = Date.now()
+    try {
+      const st = statSync(dest)
+      nextStatKey = `${st.mtimeMs}:${st.size}`
+      nextUpdatedAt = Math.round(st.mtimeMs)
+    }
+    catch { /* fallback to Date.now() */ }
+
+    cache = entries
+    fuse = buildFuse(entries)
+    loadedStatKey = nextStatKey
+    cachedProviderCount = providerCount
+    cachedUpdatedAt = nextUpdatedAt
+    loadedFromTest = false
+    unavailableWarnedKey = null
+
+    logger.info(
+      { providers: providerCount, count: entries.length, prevCount: prevModelCount },
+      '[CFG] models catalog refreshed from remote',
+    )
+
+    return {
+      ok: true,
+      meta: {
+        available: true,
+        providerCount,
+        modelCount: entries.length,
+        updatedAt: nextUpdatedAt,
+        filePath: dest,
+      },
+      prevModelCount,
+      deltaModels: entries.length - prevModelCount,
+    }
+  }
+  catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    logger.warn({ err: msg, url }, '[CFG] models catalog remote refresh failed')
+    return {
+      ok: false,
+      error: msg,
+      meta: getCatalogMeta(),
+    }
+  }
+}
+
+/**
+ * 主动从 models.dev 拉取最新模型目录并原子覆盖本地 ~/.ccursor/models-catalog.json。
+ * 默认调用共享进程内并发锁，避免重复点击同时发起多次大文件下载与写竞争。
+ */
+export function refreshCatalogFromRemote(options?: RefreshCatalogOptions): Promise<CatalogRefreshResult> {
+  if (options?.fetchImpl || options?.url)
+    return doRefreshCatalogFromRemote(options)
+  if (inFlightRefresh)
+    return inFlightRefresh
+  inFlightRefresh = doRefreshCatalogFromRemote(options).finally(() => {
+    inFlightRefresh = null
+  })
+  return inFlightRefresh
 }
 
 const PREFERRED_PROVIDER_KEYS: Record<ProviderType, readonly string[]> = {
@@ -239,11 +442,20 @@ export function matchCatalogEntry(modelId: string, providerType?: ProviderType):
 export function resetCatalogCacheForTests(): void {
   cache = null
   fuse = null
-  loadAttempted = false
+  loadedStatKey = null
+  cachedProviderCount = 0
+  cachedUpdatedAt = null
+  loadedFromTest = false
+  unavailableWarnedKey = null
+  inFlightRefresh = null
 }
 
 export function setCatalogForTests(entries: CatalogEntry[]): void {
   cache = entries
   fuse = buildFuse(entries)
-  loadAttempted = true
+  loadedStatKey = null
+  cachedProviderCount = new Set(entries.map(e => e.providerKey)).size
+  cachedUpdatedAt = Date.now()
+  loadedFromTest = true
+  unavailableWarnedKey = null
 }
