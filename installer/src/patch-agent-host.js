@@ -13,6 +13,7 @@ import * as acorn from 'acorn';
 import { createBackup } from './backup.js';
 import { updateChecksums } from './checksum.js';
 import { buildNodeHttp11RouterPayload, isNodeHttp11RouterPatched, stripLegacyRouterPayload } from './node-http11-router.js';
+import { guardAgentHttp1, hasAgentHttp1Target, isAgentHttp1Guarded } from './agent-http1-guard.js';
 import { assertTurnRouteShape, guardTurnRoute, isTurnRouteGuarded, mayContainTurnRoute } from './agent-turn-route-guard.js';
 import {
   AGENT_WS_GATE_MARKER,
@@ -166,13 +167,22 @@ function prepareAgentHostPatch(paths, log) {
   patchedByFile.set(paths.agentHostMain, entry);
 
   let websocketTargets = 0;
+  let http1Targets = 0;
   for (const file of networkTargets) {
-    const source = patchedByFile.get(file);
-    if (!hasAgentWebSocketStack(source)) continue;
-    websocketTargets++;
-    const disabled = disableAgentWebSocket(source, basename(file));
-    patchedByFile.set(file, disabled.source);
-    log?.(`  Agent WebSocket disabled in content-matched chunk: ${basename(file)}`);
+    let source = patchedByFile.get(file);
+    if (hasAgentWebSocketStack(source)) {
+      websocketTargets++;
+      const disabled = disableAgentWebSocket(source, basename(file));
+      source = disabled.source;
+      log?.(`  Agent WebSocket disabled in content-matched chunk: ${basename(file)}`);
+    }
+    if (hasAgentHttp1Target(source)) {
+      http1Targets++;
+      const http1 = guardAgentHttp1(source, basename(file));
+      source = http1.source;
+      if (http1.changed) log?.(`  Agent Host HTTP/1.1 dynamic guard injected: ${basename(file)}`);
+    }
+    patchedByFile.set(file, source);
   }
 
   // Turn 路由守卫 (3.16.29+): BYOK 接管 RunSSE 时把 managed-local eligible 改走 connect。
@@ -216,6 +226,12 @@ function prepareAgentHostPatch(paths, log) {
       if (disabled.changed) log?.('  Agent WebSocket disabled in Agent Host daemon: daemon.cjs');
     }
 
+    if (hasAgentHttp1Target(daemon)) {
+      const http1 = guardAgentHttp1(daemon, basename(daemonBin));
+      daemon = http1.source;
+      if (http1.changed) log?.('  Agent Host daemon HTTP/1.1 dynamic guard injected: daemon.cjs');
+    }
+
     assertTurnRouteShape([{ file: daemonBin, source: daemon }]);
     if (mayContainTurnRoute(daemon)) {
       const guarded = guardTurnRoute(daemon, basename(daemonBin));
@@ -238,6 +254,7 @@ function prepareAgentHostPatch(paths, log) {
     patchedByFile,
     networkTargets,
     websocketTargets,
+    http1Targets,
     turnRouteRequired,
     turnRouteTargets,
     daemonPresent,
@@ -287,9 +304,11 @@ export function inspectAgentHostPatch(paths) {
       networkTargets: [],
       websocketTargets: [],
       websocketDisabled: true,
+      http1Guarded: true,
       daemonPresent: false,
       daemonRouter: true,
       daemonWebsocketDisabled: true,
+      daemonHttp1Guarded: true,
       daemonTurnRoute: true,
       daemonTurnRouteRequired: false,
       daemonPatched: true,
@@ -331,15 +350,21 @@ export function inspectAgentHostPatch(paths) {
 
   const websocketTargets = [];
   let websocketDisabled = true;
+  let http1Guarded = true;
   for (const file of networkTargets) {
     try {
       const source = readFileSync(file, 'utf-8');
-      if (!hasAgentWebSocketStack(source)) continue;
-      websocketTargets.push(file);
-      if (!isAgentWebSocketDisabled(source, basename(file))) websocketDisabled = false;
+      if (hasAgentWebSocketStack(source)) {
+        websocketTargets.push(file);
+        if (!isAgentWebSocketDisabled(source, basename(file))) websocketDisabled = false;
+      }
+      if (hasAgentHttp1Target(source) && !isAgentHttp1Guarded(source, basename(file))) {
+        http1Guarded = false;
+      }
     }
     catch (error) {
       websocketDisabled = false;
+      http1Guarded = false;
       errors.push(error.message);
     }
   }
@@ -347,6 +372,7 @@ export function inspectAgentHostPatch(paths) {
   const daemonPresent = hasAgentHostDaemon(paths);
   let daemonRouter = true;
   let daemonWebsocketDisabled = true;
+  let daemonHttp1Guarded = true;
   let daemonTurnRouteRequired = false;
   let daemonTurnRoute = true;
   let daemonPatched = true;
@@ -372,6 +398,16 @@ export function inspectAgentHostPatch(paths) {
       }
 
       try {
+        if (hasAgentHttp1Target(daemonSource)) {
+          daemonHttp1Guarded = isAgentHttp1Guarded(daemonSource, basename(daemonBin));
+        }
+      }
+      catch (error) {
+        daemonHttp1Guarded = false;
+        errors.push(error.message);
+      }
+
+      try {
         daemonTurnRouteRequired = assertTurnRouteShape([{ file: daemonBin, source: daemonSource }]).required;
         if (mayContainTurnRoute(daemonSource) && !isTurnRouteGuarded(daemonSource, basename(daemonBin))) {
           daemonTurnRoute = false;
@@ -384,17 +420,18 @@ export function inspectAgentHostPatch(paths) {
     }
     else {
       daemonWebsocketDisabled = false;
+      daemonHttp1Guarded = false;
       daemonTurnRoute = false;
     }
 
     if (daemonTurnRouteRequired && !daemonTurnRoute) {
       errors.push('daemon turn route not guarded (managed-local eligible reachable under BYOK)');
     }
-    daemonPatched = daemonValid && daemonRouter && daemonWebsocketDisabled && daemonTurnRoute;
+    daemonPatched = daemonValid && daemonRouter && daemonWebsocketDisabled && daemonHttp1Guarded && daemonTurnRoute;
   }
 
   const fullyPatched = packageValid && entryValid && router && turnRoute
-    && networkTargets.length > 0 && websocketDisabled && daemonPatched && errors.length === 0;
+    && networkTargets.length > 0 && websocketDisabled && http1Guarded && daemonPatched && errors.length === 0;
   return {
     present: true,
     required: true,
@@ -406,9 +443,11 @@ export function inspectAgentHostPatch(paths) {
     networkTargets,
     websocketTargets,
     websocketDisabled,
+    http1Guarded,
     daemonPresent,
     daemonRouter,
     daemonWebsocketDisabled,
+    daemonHttp1Guarded,
     daemonTurnRoute,
     daemonTurnRouteRequired,
     daemonPatched,
@@ -438,11 +477,12 @@ export function checkAgentHostPatch(paths, log) {
     log?.(`  [OK] Agent Host entry/router target found`);
     log?.(`  [OK] ${prepared.networkTargets.length} network chunk(s) found by semantic fingerprints`);
     log?.(`  [OK] ${prepared.websocketTargets} WebSocket chunk(s) can be disabled`);
+    log?.(`  [OK] ${prepared.http1Targets} HTTP/1.1 dynamic guard target(s) verified`);
     log?.(prepared.turnRouteRequired
       ? `  [OK] turn route guard target found in ${prepared.turnRouteTargets} file(s)`
       : '  [OK] turn router not present (pre-3.16.29, not required)');
     if (prepared.daemonPresent) {
-      log?.('  [OK] Agent Host daemon (daemon.cjs) router/WS/turn-route targets verified');
+      log?.('  [OK] Agent Host daemon (daemon.cjs) router/WS/HTTP1.1/turn-route targets verified');
     }
     return true;
   }
