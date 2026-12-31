@@ -68,6 +68,14 @@ export interface HeaderRow {
   value: string
 }
 
+export interface CatalogMeta {
+  available: boolean
+  providerCount: number
+  modelCount: number
+  updatedAt: number | null
+  filePath: string
+}
+
 export interface CatalogItem {
   providerKey?: string
   providerName: string
@@ -100,6 +108,7 @@ export interface RemoteModelsState {
 export interface AutocompleteState {
   pid: string
   mid: string
+  query?: string
   loading: boolean
   results: CatalogItem[]
   selected: number

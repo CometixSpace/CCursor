@@ -118,6 +118,28 @@ describe('embedded panel HTTP routes & security isolation', () => {
     expect(stateBody.ok).toBe(true)
     expect(Array.isArray(stateBody.state.providers)).toBe(true)
     expect(stateBody.state.providersFilePath).toBeTruthy()
+    expect(stateBody.state.catalog).toMatchObject({
+      available: true,
+      providerCount: 1,
+      modelCount: 1,
+    })
+
+    const unauthRefresh = await srv.inject({
+      method: 'POST',
+      url: '/byok/panel/api/catalog/refresh',
+    })
+    expect(unauthRefresh.statusCode).toBe(403)
+    expect(unauthRefresh.headers['access-control-allow-origin']).toBeUndefined()
+
+    const crossSiteRefresh = await srv.inject({
+      method: 'POST',
+      url: '/byok/panel/api/catalog/refresh',
+      headers: {
+        'x-byok-panel-token': panelToken,
+        'sec-fetch-site': 'cross-site',
+      },
+    })
+    expect(crossSiteRefresh.statusCode).toBe(403)
 
     const catRes = await srv.inject({
       method: 'GET',

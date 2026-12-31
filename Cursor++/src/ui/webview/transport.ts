@@ -287,6 +287,25 @@ export function createPanelTransport(onMessage: (msg: any) => void): PanelTransp
           break
         }
 
+        case 'refreshCatalog':
+          void apiFetch('/byok/panel/api/catalog/refresh', {
+            method: 'POST',
+          }).then((data) => {
+            if (data?.state)
+              latestState = data.state
+            onMessage({
+              type: 'refreshCatalogResult',
+              ...data,
+            })
+          }).catch((err) => {
+            onMessage({
+              type: 'refreshCatalogResult',
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          })
+          break
+
         case 'fetchRemoteModels':
           void apiFetch('/byok/panel/api/remote-models', {
             method: 'POST',

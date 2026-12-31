@@ -13,7 +13,15 @@ export function Autocomplete() {
         class="ac-empty"
         x-show="!$store.app.ac?.loading && !($store.app.ac?.results?.length)"
       >
-        No catalog matches — enter any custom model ID
+        <div>No catalog matches — enter any custom model ID</div>
+        <button
+          type="button"
+          class="ac-refresh-link"
+          x-bind:disabled="!!$store.app.catalogRefreshing"
+          {...{ 'x-on:mousedown.prevent': '$store.app.refreshCatalog()' }}
+        >
+          <span x-text="$store.app.catalogRefreshing ? 'Updating catalog...' : 'Update model catalog'"></span>
+        </button>
       </div>
       <template x-for="(r, i) in ($store.app.ac?.results || [])" x-bind:key="r.id + '-' + i">
         <div

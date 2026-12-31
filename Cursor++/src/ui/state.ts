@@ -4,12 +4,14 @@
  * 所有 UI（状态栏、侧边栏面板）从此处读取状态。
  * 状态变化时通过 EventEmitter 通知所有消费方。
  */
+import type { CatalogMeta } from '../server/config/catalogStore'
 import type { ByokMode, ProviderEntry } from '../server/data/defaults'
 import * as net from 'node:net'
 import * as vscode from 'vscode'
 import { version as EXTENSION_VERSION } from '../../package.json'
 import { isServerRunning } from '../server'
 import { getServerConfig } from '../server/config'
+import { getCatalogMeta } from '../server/config/catalogStore'
 import { loadProviders } from '../server/config/providersStore'
 import { getByokMode } from '../server/config/routesStore'
 
@@ -28,6 +30,7 @@ export interface AppState {
   byokMode: ByokMode
   providers: ProviderEntry[]
   webTools: import('../server/data/defaults').WebToolsConfig
+  catalog?: CatalogMeta
   version: string
   fileLogEnabled: boolean
   logFilePath: string
@@ -143,6 +146,7 @@ export async function refreshState(_secrets?: vscode.SecretStorage): Promise<App
     byokMode,
     providers,
     webTools: getWebTools(),
+    catalog: getCatalogMeta(),
     version: EXTENSION_VERSION,
     fileLogEnabled: current.fileLogEnabled,
     logFilePath: current.logFilePath,
