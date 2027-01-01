@@ -102,7 +102,47 @@ async function main() {
     ],
   });
 
-  // ── Context 2: Webview (Browser, IIFE) ──
+  // ── Context 2: Standalone BYOK Server (Node.js, zero vscode dep, for bare Molten Agent Window) ──
+  const standaloneCtx = await esbuild.context({
+    entryPoints: ["src/server/standalone.ts"],
+    bundle: true,
+    format: "cjs",
+    minify: production,
+    sourcemap: !production,
+    sourcesContent: false,
+    platform: "node",
+    outfile: "dist/server-standalone.js",
+    logLevel: "silent",
+    jsx: "automatic",
+    jsxImportSource: "hono/jsx",
+    define: {
+      "import.meta.url": "undefined",
+      __HUB_URL__: JSON.stringify(HUB_URL),
+    },
+    plugins: [
+      {
+        name: "supermarkdown-native",
+        setup(build) {
+          build.onResolve({ filter: /^@vakra-dev\/supermarkdown$/ }, () => ({
+            path: "./index.js",
+            external: true,
+          }));
+        },
+      },
+      {
+        name: "gpt-tokenizer-external",
+        setup(build) {
+          build.onResolve({ filter: /^gpt-tokenizer\/encoding\/o200k_base$/ }, () => ({
+            path: "./o200k_base.js",
+            external: true,
+          }));
+        },
+      },
+      esbuildProblemMatcherPlugin,
+    ],
+  });
+
+  // ── Context 3: Webview (Browser, IIFE) ──
   const webCtx = await esbuild.context({
     entryPoints: ["src/ui/webview/alpine-entry.ts"],
     bundle: true,
@@ -117,10 +157,10 @@ async function main() {
 
   if (watch) {
     copyRuntimeAssets();
-    await Promise.all([extCtx.watch(), webCtx.watch()]);
+    await Promise.all([extCtx.watch(), standaloneCtx.watch(), webCtx.watch()]);
   } else {
-    await Promise.all([extCtx.rebuild(), webCtx.rebuild()]);
-    await Promise.all([extCtx.dispose(), webCtx.dispose()]);
+    await Promise.all([extCtx.rebuild(), standaloneCtx.rebuild(), webCtx.rebuild()]);
+    await Promise.all([extCtx.dispose(), standaloneCtx.dispose(), webCtx.dispose()]);
     copyRuntimeAssets();
   }
 }
