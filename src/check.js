@@ -152,6 +152,7 @@ export async function check() {
       }
       if (m.enginePresent) {
         console.log(ok(`Molten engine HTTP/1.1 router: ${m.engineRouter ? 'injected' : 'matchable'}`));
+        console.log(ok(`Molten engine standalone BYOK supervisor: ${m.engineSupervisor ? 'injected' : 'matchable'}`));
         if (m.engineHttp11) console.log(ok('Molten engine http1.1 transport: forced'));
         else if (m.engineHttp11Anchor) console.log(ok(`Molten engine http1.1 transport: matchable (${m.engineHttp11Detail})`));
         else {

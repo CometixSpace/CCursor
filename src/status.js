@@ -97,6 +97,7 @@ export async function status() {
     }
     if (m.enginePresent) {
       console.log(m.engineRouter ? ok('Molten engine HTTP/1.1 router active') : fail('Molten engine HTTP/1.1 router missing'));
+      console.log(m.engineSupervisor ? ok('Molten engine standalone BYOK supervisor active') : fail('Molten engine standalone BYOK supervisor missing'));
       console.log(m.engineHttp11 ? ok('Molten engine http1.1 transport forced') : fail('Molten engine http1.1 transport not forced'));
     } else {
       console.log(na('molten engine not found'));
