@@ -39,6 +39,11 @@ import {
   isNodeHttp11RouterPatched,
   stripLegacyRouterPayload,
 } from './node-http11-router.js';
+import {
+  buildMoltenServerSupervisorPayload,
+  isMoltenServerSupervisorPatched,
+  stripLegacySupervisorPayload,
+} from './molten-server-supervisor.js';
 
 const TAG = 'molten';
 const HOOK_SOURCE_MARKER = 'CURSOR-BYOK-HOOK-START';
@@ -423,6 +428,7 @@ export function inspectMoltenEnginePatch(paths, { verifyAnchors = false } = {}) 
     present: !!entryPath,
     entryPath,
     router: false,
+    supervisor: false,
     http11: false,
     http11Anchor: false,
     http11Detail: null,
@@ -432,6 +438,7 @@ export function inspectMoltenEnginePatch(paths, { verifyAnchors = false } = {}) 
   try {
     const entry = readFileSync(entryPath, 'utf-8');
     result.router = isNodeHttp11RouterPatched(entry, MOLTEN_ENGINE_ROUTER_MARKER, { requireFetch: true });
+    result.supervisor = isMoltenServerSupervisorPatched(entry);
   } catch {}
   const enginePath = paths.moltenEngineJs;
   if (enginePath && existsSync(enginePath)) {
@@ -471,15 +478,23 @@ export function patchMoltenEngine(paths, log) {
     interceptFetch: true,
   });
 
-  // 1. engine 入口注入 HTTP/1.1 白名单 router (含 fetch 层 REST 重写)
-  let entry = stripLegacyRouterPayload(readFileSync(entryPath, 'utf-8'));
-  if (isNodeHttp11RouterPatched(entry, MOLTEN_ENGINE_ROUTER_MARKER, { requireFetch: true })) {
-    log?.(`[molten] engine router already injected (${basename(entryPath)})`);
+  // 1. engine 入口注入 HTTP/1.1 白名单 router (含 fetch 层 REST 重写) + 裸 Molten 独立 Server 守护/接管
+  let entry = stripLegacySupervisorPayload(stripLegacyRouterPayload(readFileSync(entryPath, 'utf-8')));
+  const routerAlready = isNodeHttp11RouterPatched(entry, MOLTEN_ENGINE_ROUTER_MARKER, { requireFetch: true });
+  const supervisorAlready = isMoltenServerSupervisorPatched(entry);
+  if (routerAlready && supervisorAlready) {
+    log?.(`[molten] engine router + standalone server supervisor already injected (${basename(entryPath)})`);
   } else {
-    entry = insertAfterUseStrict(entry, router);
+    const payloads = [];
+    if (!routerAlready) payloads.push(router);
+    if (!supervisorAlready) payloads.push(buildMoltenServerSupervisorPayload());
+    entry = insertAfterUseStrict(entry, payloads.join(''));
     createBackup(entryPath, TAG, log);
     writeFileSync(entryPath, entry);
-    log?.(`  Molten engine HTTP/1.1 router injected (http.request + fetch): ${basename(entryPath)}`);
+    if (!routerAlready)
+      log?.(`  Molten engine HTTP/1.1 router injected (http.request + fetch): ${basename(entryPath)}`);
+    if (!supervisorAlready)
+      log?.(`  Molten engine standalone BYOK supervisor injected (bare Agent Window takeover): ${basename(entryPath)}`);
   }
 
   // 2. 强制 engine connect transport 走 HTTP/1.1 (AST 定位唯一 backendHttpVersion 函数, 失配时 fail-closed)
@@ -513,6 +528,7 @@ export function inspectMoltenPatch(paths, { verifyAnchors = false } = {}) {
     refreshError: null,
     enginePresent: false,
     engineRouter: false,
+    engineSupervisor: false,
     engineHttp11: false,
     engineHttp11Anchor: false,
     engineHttp11Detail: null,
@@ -550,6 +566,7 @@ export function inspectMoltenPatch(paths, { verifyAnchors = false } = {}) {
   const engine = inspectMoltenEnginePatch(paths, { verifyAnchors });
   result.enginePresent = engine.present;
   result.engineRouter = engine.router;
+  result.engineSupervisor = engine.supervisor;
   result.engineHttp11 = engine.http11;
   result.engineHttp11Anchor = engine.http11Anchor;
   result.engineHttp11Detail = engine.http11Detail;
@@ -562,7 +579,7 @@ export function isMoltenPatched(paths) {
   const r = inspectMoltenPatch(paths);
   if (!r.present) return true;
   return r.hook && r.csp && (!r.refreshAnchor || r.refresh)
-    && (!r.enginePresent || (r.engineRouter && r.engineHttp11));
+    && (!r.enginePresent || (r.engineRouter && r.engineSupervisor && r.engineHttp11));
 }
 
 /** uninstall / status 用: 所有可能带 [molten] 备份的文件 (index.html / entry / 刷新 chunk / engine) */
