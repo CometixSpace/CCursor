@@ -48,6 +48,8 @@ export interface CatalogEntry {
   outputLimit?: number
   /** 原生 reasoning / thinking 支持 */
   reasoning: boolean
+  /** reasoning_options 中 effort 可用的档位 (如 low/medium/high/xhigh/max) */
+  effortLevels?: string[]
   /** 原生 tool_call 支持 */
   toolCall: boolean
   /** 输入模态含 image → 可映射到 supportsImages */
@@ -85,6 +87,7 @@ interface CatalogRaw {
         id?: string
         name?: string
         reasoning?: boolean
+        reasoning_options?: Array<{ type?: string, values?: unknown[] }>
         tool_call?: boolean
         release_date?: string
         modalities?: { input?: string[], output?: string[] }
@@ -135,6 +138,12 @@ function flattenWithStats(raw: CatalogRaw): { entries: CatalogEntry[], providerC
       const ctx = m.limit?.context
       if (typeof ctx !== 'number')
         continue // 只保留有 context 的条目,否则预填意义不大
+      const effortValues = Array.isArray(m.reasoning_options)
+        ? m.reasoning_options.find(option => option?.type === 'effort')?.values
+        : undefined
+      const effortLevels = Array.isArray(effortValues)
+        ? effortValues.filter((value): value is string => typeof value === 'string')
+        : undefined
       provModels++
       out.push({
         providerKey,
@@ -144,6 +153,7 @@ function flattenWithStats(raw: CatalogRaw): { entries: CatalogEntry[], providerC
         contextLimit: ctx,
         outputLimit: typeof m.limit?.output === 'number' ? m.limit.output : undefined,
         reasoning: m.reasoning === true,
+        ...(effortLevels && effortLevels.length > 0 ? { effortLevels } : {}),
         toolCall: m.tool_call === true,
         hasImages: Array.isArray(m.modalities?.input) && m.modalities!.input!.includes('image'),
         releaseDate: typeof m.release_date === 'string' ? m.release_date : undefined,

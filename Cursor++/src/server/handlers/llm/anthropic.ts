@@ -17,27 +17,35 @@
  * Level → effort 映射:
  *   minimal → low (Anthropic 没有 minimal 档)
  *   low / medium / high → 同名
- *   xhigh → max  (只在 4.6 可用)
+ *   xhigh → xhigh (模型 reasoning_options 支持时), 否则降级 max 兼容老模型
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type { ProviderEntry } from '../../data/defaults';
 import type { LLMProvider, LLMStreamRequest, LLMStreamEvent } from './types';
 import { assertValidAnthropicToolUseContract } from './anthropicContract';
+import { matchCatalogEntry } from '../../config/catalogStore';
 import { applyAnthropicCacheBreakpoints, encodeAnthropicRequestMessages, encodeAnthropicTools } from './conversationCodec';
 import { logger } from '../../logger';
 import { createProxiedFetch } from './proxyFetch';
 import { createTransformDiagnostics, hasTransformMutations, transformMessages } from './transformMessages';
 import { buildDefaultHeaders } from './userAgent';
 
-type AnthropicEffort = 'low' | 'medium' | 'high' | 'max';
+type AnthropicEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-function mapThinkingLevelToAnthropicEffort(level: NonNullable<LLMStreamRequest['thinkingLevel']>): AnthropicEffort {
+function supportsXhighEffort(model: string): boolean {
+    return matchCatalogEntry(model, 'anthropic')?.effortLevels?.includes('xhigh') ?? false;
+}
+
+function mapThinkingLevelToAnthropicEffort(
+    level: NonNullable<LLMStreamRequest['thinkingLevel']>,
+    model: string,
+): AnthropicEffort {
     switch (level) {
         case 'minimal': return 'low';     // Anthropic 无 minimal,降级
         case 'low': return 'low';
         case 'medium': return 'medium';
         case 'high': return 'high';
-        case 'xhigh': return 'max';       // Anthropic SDK effort 最高档为 max
+        case 'xhigh': return supportsXhighEffort(model) ? 'xhigh' : 'max';
         case 'max': return 'max';
     }
 }
@@ -142,7 +150,7 @@ export class AnthropicProvider implements LLMProvider {
         // 因此 thinkingLevel 不受 request.thinking 的 gate 限制 —— 只要配了就发。
         if (request.thinkingLevel) {
             params.output_config = {
-                effort: mapThinkingLevelToAnthropicEffort(request.thinkingLevel),
+                effort: mapThinkingLevelToAnthropicEffort(request.thinkingLevel, request.model),
             };
         }
 
