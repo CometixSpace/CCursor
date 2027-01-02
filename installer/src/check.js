@@ -19,6 +19,7 @@ import {
   locateAuthFetchMethod,
   locateAuthServiceCapture,
 } from './auth-fetch-guard.js';
+import { hasMessageEditFileDrop, isMessageEditFileDropPatched, patchMessageEditFileDrop } from './message-edit-file-drop.js';
 
 const ok = s => `\x1b[32m✓ ${s}\x1b[0m`;
 const fail = s => `\x1b[31m✗ ${s}\x1b[0m`;
@@ -93,6 +94,23 @@ export async function check() {
       }
       catch (error) {
         console.log(fail(`Auth service ref (${label}): ${error.message}`));
+        allOk = false;
+      }
+    }
+    // 历史消息编辑框文件拖放补丁: 干跑定位 prompt-edit-input 与原生 onDrop 处理器
+    if (!hasMessageEditFileDrop(wb)) {
+      console.log(info(`Message edit file drop (${label}): not present (older editor, OK)`));
+    }
+    else if (isMessageEditFileDropPatched(wb)) {
+      console.log(ok(`Message edit file drop (${label}): patched`));
+    }
+    else {
+      try {
+        patchMessageEditFileDrop(wb, label);
+        console.log(ok(`Message edit file drop (${label}): matchable`));
+      }
+      catch (error) {
+        console.log(fail(`Message edit file drop (${label}): ${error.message}`));
         allOk = false;
       }
     }
